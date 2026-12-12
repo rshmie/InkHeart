@@ -18,6 +18,7 @@ import java.util.Base64;
  */
 class FakeAuthServer {
     static final SRP6CryptoParams SRP_PARAMS = SRP6CryptoParams.getInstance(2048, "SHA-256");
+    private static final String SESSION_ID = "fake-session-id";
     private final RegisterSrpRequest storedUser;
     private SRP6ServerSession session;
     private KdfParams kdfParamsToSend;
@@ -48,6 +49,7 @@ class FakeAuthServer {
         BigInteger serverPublicKeyB = session.step1(storedUser.getEmail(), salt, new BigInteger(1, decode(storedUser.getVerifier())));
 
         LoginChallengeResponse response = new LoginChallengeResponse();
+        response.setSessionId(SESSION_ID);
         response.setSalt(encode(salt.toByteArray()));
         response.setServerPublicKeyB(encode(serverPublicKeyB.toByteArray()));
         response.setKdfSalt(storedUser.getKdfSalt());
@@ -57,6 +59,9 @@ class FakeAuthServer {
 
     /** Returns null (like a 401) when the client's proof is wrong. */
     FinalLoginResponse verify(LoginVerifyRequest request) {
+        if (!SESSION_ID.equals(request.getSessionId())) {
+            return null; // the real server only accepts the session ID it handed out
+        }
         if (impostor) {
             BigInteger madeUpProof = new BigInteger(1, io.inkHeart.cli.crypto.CryptoUtils.randomBytes(32));
             return new FinalLoginResponse(encode(madeUpProof.toByteArray()), "impostor-jwt",

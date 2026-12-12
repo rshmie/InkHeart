@@ -1,6 +1,7 @@
 package io.inkHeart.cli.dto;
 
 public class LoginChallengeResponse {
+    private String sessionId; // identifies this login attempt; sent back to /login/verify
     private String salt; // SRP salt, Base64
     private String serverPublicKeyB; // 'B', Base64
     private String kdfSalt; // Argon2id salt, Base64
@@ -36,5 +37,13 @@ public class LoginChallengeResponse {
 
     public void setKdfParams(KdfParams kdfParams) {
         this.kdfParams = kdfParams;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
     }
 }

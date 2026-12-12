@@ -124,6 +124,66 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.wrappedAccountKey").exists());
     }
 
+    @Test
+    @Order(7)
+    void testTwoChallengesForTheSameEmailDontInterfere() throws Exception {
+        // Before: sessions were keyed by email, so a second challenge (from anyone) replaced the first
+        LoginChallengeResponse mine = challenge(TEST_EMAIL);
+        LoginChallengeResponse someoneElses = challenge(TEST_EMAIL);
+
+        verify(clientProof(TEST_EMAIL, TEST_AUTH_KEY, mine)).andExpect(status().isOk());
+        verify(clientProof(TEST_EMAIL, TEST_AUTH_KEY, someoneElses)).andExpect(status().isOk());
+    }
+
+    @Test
+    @Order(8)
+    void testASessionCanOnlyBeUsedOnce() throws Exception {
+        LoginVerifyRequest proof = clientProof(TEST_EMAIL, TEST_AUTH_KEY, challenge(TEST_EMAIL));
+
+        verify(proof).andExpect(status().isOk());
+        verify(proof).andExpect(status().isUnauthorized()); // replaying the same request fails
+    }
+
+    @Test
+    @Order(9)
+    void testAFailedAttemptUsesUpTheSession() throws Exception {
+        LoginChallengeResponse challenge = challenge(TEST_EMAIL);
+
+        verify(clientProof(TEST_EMAIL, "wrong-auth-key", challenge)).andExpect(status().isUnauthorized());
+        // The right password can't reuse the session after a failed try: one guess per challenge
+        verify(clientProof(TEST_EMAIL, TEST_AUTH_KEY, challenge)).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @Order(10)
+    void testASessionCannotBeUsedForAnotherEmail() throws Exception {
+        String otherEmail = "other@example.com";
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(registration(otherEmail, TEST_AUTH_KEY))))
+                .andExpect(status().isCreated());
+
+        LoginVerifyRequest proof = clientProof(otherEmail, TEST_AUTH_KEY, challenge(otherEmail));
+        proof.setSessionId(challenge(TEST_EMAIL).getSessionId()); // a session started for a different account
+
+        verify(proof).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @Order(11)
+    void testVerifyWithoutSessionIdIsABadRequest() throws Exception {
+        LoginVerifyRequest proof = clientProof(TEST_EMAIL, TEST_AUTH_KEY, challenge(TEST_EMAIL));
+        proof.setSessionId(null);
+
+        verify(proof).andExpect(status().isBadRequest());
+    }
+
+    private org.springframework.test.web.servlet.ResultActions verify(LoginVerifyRequest proof) throws Exception {
+        return mockMvc.perform(post("/api/auth/login/verify")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(proof)));
+    }
+
     private static RegisterSrpRequest registration(String email, String srpPassword) {
         SRP6VerifierGenerator verifierGenerator = new SRP6VerifierGenerator(SRP_PARAMS);
         // BigInteger salt, as the real client does: raw salt bytes starting with 0x00 used to break login
@@ -159,6 +219,7 @@ class AuthControllerTest {
                 new BigInteger(1, Base64.getDecoder().decode(challenge.getServerPublicKeyB())));
 
         LoginVerifyRequest verifyRequest = new LoginVerifyRequest();
+        verifyRequest.setSessionId(challenge.getSessionId());
         verifyRequest.setEmail(email);
         verifyRequest.setClientPublicKey(Base64.getEncoder().encodeToString(clientSession.getPublicClientValue().toByteArray()));
         verifyRequest.setClientProof(Base64.getEncoder().encodeToString(clientSession.getClientEvidenceMessage().toByteArray()));

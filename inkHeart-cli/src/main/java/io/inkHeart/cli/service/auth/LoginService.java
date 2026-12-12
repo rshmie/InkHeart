@@ -73,6 +73,7 @@ public class LoginService {
             }
 
             LoginVerifyRequest verifyRequest = new LoginVerifyRequest();
+            verifyRequest.setSessionId(challenge.getSessionId());
             verifyRequest.setEmail(email);
             verifyRequest.setClientPublicKey(Base64.getEncoder().encodeToString(clientProof.A.toByteArray()));
             verifyRequest.setClientProof(Base64.getEncoder().encodeToString(clientProof.M1.toByteArray()));

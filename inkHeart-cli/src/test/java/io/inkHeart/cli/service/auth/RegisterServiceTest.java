@@ -106,6 +106,7 @@ class RegisterServiceTest {
                 new BigInteger(1, decode(challenge.getSalt())), new BigInteger(1, decode(challenge.getServerPublicKeyB())));
 
         LoginVerifyRequest verifyRequest = new LoginVerifyRequest();
+        verifyRequest.setSessionId(challenge.getSessionId());
         verifyRequest.setEmail(EMAIL);
         verifyRequest.setClientPublicKey(encode(proof.A.toByteArray()));
         verifyRequest.setClientProof(encode(proof.M1.toByteArray()));
