@@ -21,6 +21,7 @@ class FakeAuthServer {
     private final RegisterSrpRequest storedUser;
     private SRP6ServerSession session;
     private KdfParams kdfParamsToSend;
+    private boolean impostor;
 
     FakeAuthServer(RegisterSrpRequest storedUser) {
         this.storedUser = storedUser;
@@ -30,6 +31,15 @@ class FakeAuthServer {
     /** Make the server lie about the Argon2 settings, e.g. to attempt a downgrade. */
     void sendKdfParams(KdfParams kdfParams) {
         this.kdfParamsToSend = kdfParams;
+    }
+
+    /**
+     * Pretend to be a server that accepts any proof and says "login OK", without really holding the
+     * verifier (e.g. a wrong URL or a man in the middle). It can't compute a valid M2.
+     * It still returns the real wrapped account key, so the test shows the M2 check alone stops it.
+     */
+    void actAsImpostor() {
+        this.impostor = true;
     }
 
     LoginChallengeResponse challenge() {
@@ -47,6 +57,11 @@ class FakeAuthServer {
 
     /** Returns null (like a 401) when the client's proof is wrong. */
     FinalLoginResponse verify(LoginVerifyRequest request) {
+        if (impostor) {
+            BigInteger madeUpProof = new BigInteger(1, io.inkHeart.cli.crypto.CryptoUtils.randomBytes(32));
+            return new FinalLoginResponse(encode(madeUpProof.toByteArray()), "impostor-jwt",
+                    "Client is authenticated successfully", storedUser.getWrappedAccountKey());
+        }
         try {
             BigInteger serverProofM2 = session.step2(
                     new BigInteger(1, decode(request.getClientPublicKey())),

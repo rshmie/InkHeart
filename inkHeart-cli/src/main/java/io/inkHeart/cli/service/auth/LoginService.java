@@ -41,6 +41,7 @@ public class LoginService {
      *     <li>Ask the server for the SRP salt, its public value B, and this account's Argon2id salt and settings.</li>
      *     <li>Derive the auth key and key-encryption key from the password.</li>
      *     <li>Prove knowledge of the auth key (SRP, A and M1) without sending it.</li>
+     *     <li>Check the server's proof M2, so the server is authenticated too.</li>
      *     <li>Unwrap the account key the server returns after a successful proof.</li>
      * </ol>
      */
@@ -79,6 +80,14 @@ public class LoginService {
             FinalLoginResponse verifyResponse = sendLoginVerify(verifyRequest);
             if (verifyResponse == null || verifyResponse.wrappedAccountKey() == null) {
                 return LoginResult.failure("Login failed. Please check your password.");
+            }
+
+            // Mutual authentication: M2 proves the server holds this account's verifier. Check it before
+            // trusting anything else in the response (the token or the wrapped account key).
+            try {
+                clientSession.step3(new BigInteger(1, decode(verifyResponse.serverProofM2())));
+            } catch (SRP6Exception | IllegalArgumentException e) {
+                return LoginResult.failure("Login failed: the server could not prove it is the real InkHeart server.");
             }
 
             SecretKey accountKey;

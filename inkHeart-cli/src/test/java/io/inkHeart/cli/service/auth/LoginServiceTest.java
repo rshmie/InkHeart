@@ -62,6 +62,19 @@ class LoginServiceTest {
     }
 
     @Test
+    public void testServerThatCannotProveItHoldsTheVerifierIsRejected() throws Exception {
+        // An impostor says "login OK" and hands back a token, but its M2 proof is wrong
+        server.actAsImpostor();
+
+        LoginResult result = loginService.handleLogin(EMAIL, PASSWORD);
+
+        assertFalse(result.succeeded());
+        assertNull(result.jwtToken(), "the impostor's token must not be used");
+        assertNull(result.accountKey());
+        assertEquals("Login failed: the server could not prove it is the real InkHeart server.", result.message());
+    }
+
+    @Test
     public void testHandleLoginWithInvalidEmail() throws Exception {
         doReturn(null).when(loginService).getLoginChallengeResponse(any());
 
