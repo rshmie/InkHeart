@@ -5,6 +5,7 @@ import com.nimbusds.srp6.SRP6ClientSession;
 import com.nimbusds.srp6.SRP6CryptoParams;
 import com.nimbusds.srp6.SRP6Exception;
 import io.inkHeart.cli.dto.FinalLoginResponse;
+import io.inkHeart.cli.dto.LoginChallengeRequest;
 import io.inkHeart.cli.dto.LoginChallengeResponse;
 import io.inkHeart.cli.dto.LoginVerifyRequest;
 import io.inkHeart.cli.util.JsonUtil;
@@ -49,7 +50,7 @@ public class LoginService {
      * @return LoginChallengeResponse consisting of salt and server's Public Key Value B
      */
     LoginChallengeResponse getLoginChallengeResponse(String email) throws IOException, InterruptedException {
-        String challengeRequestJson = "{\"email\":\"" + email + "\"}";
+        String challengeRequestJson = JsonUtil.getObjectMapper().writeValueAsString(new LoginChallengeRequest(email));
 
         HttpRequest challengeHttpRequest = HttpRequest.newBuilder()
                 .uri(URI.create(API_URL + "/login/challenge"))

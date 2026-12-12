@@ -108,9 +108,6 @@ public class CLIMenu {
         if (decryptedCompleteJournalEntry.decryptedTags() != null  && !decryptedCompleteJournalEntry.decryptedTags().isEmpty()) {
             MessagePrinter.formatPair("Tag", " : ", String.join(", ", decryptedCompleteJournalEntry.decryptedTags()));
         }
-        if (decryptedCompleteJournalEntry.expiresAt() != null) {
-            MessagePrinter.formatPair("Expires At", " : ", String.join(", ", decryptedCompleteJournalEntry.expiresAt().format(DATE_TIME_FORMATTER)));
-        }
         MessagePrinter.formatPair("Created At", " : " , decryptedCompleteJournalEntry.createdAt().format(DATE_TIME_FORMATTER)); // change formatter?
         if (!decryptedCompleteJournalEntry.createdAt().isEqual(decryptedCompleteJournalEntry.updatedAt())) {
             MessagePrinter.formatPair("Updated At", " : " , decryptedCompleteJournalEntry.updatedAt().format(DATE_TIME_FORMATTER)); // print only if its updated
@@ -122,18 +119,42 @@ public class CLIMenu {
         System.out.println();
     }
 
+    /**
+     * Prompts for a new entry. Title and content are required.
+     */
     public static CreateEntryPromptResult getCreateEntryPromptResult(Scanner scanner) {
-        MessagePrinter.prompt("Title: ");
-        String title = scanner.nextLine();
+        return promptForEntry(scanner, true);
+    }
 
-        MessagePrinter.prompt("Content (type '::done' to finish): ");
-        StringBuilder contentBuilder = new StringBuilder();
-        String line;
-        while (!(line = scanner.nextLine()).equalsIgnoreCase("::done")) {
-            contentBuilder.append(line).append(System.lineSeparator());
+    /**
+     * @param titleAndContentRequired true for a new entry. When editing, a blank answer means "keep the current value".
+     */
+    private static CreateEntryPromptResult promptForEntry(Scanner scanner, boolean titleAndContentRequired) {
+        String title;
+        while (true) {
+            MessagePrinter.prompt("Title: ");
+            title = scanner.nextLine().trim();
+            if (!titleAndContentRequired || !title.isBlank()) {
+                break;
+            }
+            MessagePrinter.error("Please give your entry a title.");
         }
-        String content = contentBuilder.toString().trim();
-        System.out.println();
+
+        String content;
+        while (true) {
+            MessagePrinter.prompt("Content (type '::done' to finish): ");
+            StringBuilder contentBuilder = new StringBuilder();
+            String line;
+            while (!(line = scanner.nextLine()).equalsIgnoreCase("::done")) {
+                contentBuilder.append(line).append(System.lineSeparator());
+            }
+            content = contentBuilder.toString().trim();
+            System.out.println();
+            if (!titleAndContentRequired || !content.isBlank()) {
+                break;
+            }
+            MessagePrinter.error("Your entry is empty. Write something before typing '::done'.");
+        }
 
         MessagePrinter.prompt("Mood (optional): ");
         String mood = scanner.nextLine();
@@ -147,17 +168,14 @@ public class CLIMenu {
 
         MessagePrinter.prompt("Visible After (yyyy-MM-dd HH:mm, optional - blank = now): ");
         String visibleAfterStr = scanner.nextLine();
-
-        MessagePrinter.prompt("Expires At (yyyy-MM-dd HH:mm, optional - blank = never): ");
-        String expiresAtStr = scanner.nextLine();
-        return new CreateEntryPromptResult(title, content, mood, tags, visibleAfterStr, expiresAtStr);
+        return new CreateEntryPromptResult(title, content, mood, tags, visibleAfterStr);
     }
 
     public static CreateEntryPromptResult promptForEditingJournalEntry(Long id, Scanner scanner) {
         System.out.println();
         MessagePrinter.info("Edit the required journal fields. If left blank, the respective fields remains same as before");
         MessagePrinter.formatPair("ID", ": ", String.valueOf(id));
-        return getCreateEntryPromptResult(scanner);
+        return promptForEntry(scanner, false);
     }
 
 }

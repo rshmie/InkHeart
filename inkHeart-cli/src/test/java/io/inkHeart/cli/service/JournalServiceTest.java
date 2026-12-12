@@ -70,8 +70,8 @@ class JournalServiceTest {
         UUID uuid = UUID.randomUUID();
         JournalGetResponse mockResponseList = new JournalGetResponse(1L, uuid, new EncryptedPayload("encrypted-title", "title-iv"),
                 new EncryptedPayload("encrypted-content", "content-iv"),
-                null, List.of(new EncryptedPayload("encrypted-tag", "iv")),
-                LocalDateTime.now(), null, null, null);
+                null, null,
+                LocalDateTime.now(), null, null);
 
         String json = JsonUtil.getObjectMapper().writeValueAsString(mockResponseList);
 
@@ -90,6 +90,30 @@ class JournalServiceTest {
     }
 
     @Test
+    void testTagsAreEncryptedTogetherAndRoundTrip() {
+        UUID entryUUID = UUID.randomUUID();
+        List<String> tags = List.of("travel", "family", "a tag with \"quotes\"");
+
+        EncryptedPayload encryptedTags = journalService.encryptTags(tags, entryUUID);
+
+        assertNotNull(encryptedTags.cipherText());
+        assertEquals(tags, journalService.decryptTags(encryptedTags, entryUUID));
+    }
+
+    @Test
+    void testTagsCannotBeMovedToAnotherEntry() {
+        EncryptedPayload encryptedTags = journalService.encryptTags(List.of("private"), UUID.randomUUID());
+
+        // The AAD binds the ciphertext to its entry, so decrypting it as another entry's tags fails
+        assertThrows(RuntimeException.class, () -> journalService.decryptTags(encryptedTags, UUID.randomUUID()));
+    }
+
+    @Test
+    void testNoTagsDecryptsToEmptyList() {
+        assertEquals(List.of(), journalService.decryptTags(null, UUID.randomUUID()));
+    }
+
+    @Test
     void testSearchEntries() throws Exception {
         List<DecryptedJournalGetResponse> decryptedList = List.of(
                 new DecryptedJournalGetResponse(
@@ -100,7 +124,7 @@ class JournalServiceTest {
                         "Happy",
                         List.of("test-tag1"),
                         LocalDateTime.now(),
-                        LocalDateTime.now(), null, null
+                        LocalDateTime.now(), null
                 ),
                 new DecryptedJournalGetResponse(
                         2L,
@@ -110,7 +134,7 @@ class JournalServiceTest {
                         "Sad",
                         List.of("test-tag2"),
                         LocalDateTime.now(),
-                        LocalDateTime.now(), null, null
+                        LocalDateTime.now(), null
                 )
         );
 

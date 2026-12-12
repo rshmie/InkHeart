@@ -1,5 +1,6 @@
 package io.inkHeart.cli.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.inkHeart.cli.crypto.CryptoUtils;
 import io.inkHeart.cli.dto.*;
@@ -16,7 +17,6 @@ import java.net.http.HttpResponse;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.stream.Collectors;
 
 import static io.inkHeart.cli.CliApplication.JOURNAL_BASE_URl;
 
@@ -46,21 +46,18 @@ public class JournalService {
         CreateEntryPromptResult result = CLIMenu.getCreateEntryPromptResult(this.scanner);
         try {
             var entryUUID = UUID.randomUUID();
-            EncryptedPayload encryptedTitle = result.title().isBlank() ? null : encryptField(result.title(), entryUUID, TITLE);
-            EncryptedPayload encryptedContent = result.content().isBlank() ? null: encryptField(result.content(), entryUUID, CONTENT);
+            // Title and content are required by the prompt, so they're always present here
+            EncryptedPayload encryptedTitle = encryptField(result.title(), entryUUID, TITLE);
+            EncryptedPayload encryptedContent = encryptField(result.content(), entryUUID, CONTENT);
             EncryptedPayload encryptedMood = result.mood().isBlank() ? null : encryptField(result.mood(), entryUUID, MOOD);
-            List<EncryptedPayload> encryptedTags = result.tags().isEmpty() ? Collections.emptyList() : result.tags().stream()
-                    .map((x) -> encryptField(x, entryUUID, TAGS))
-                    .toList();
+            EncryptedPayload encryptedTags = result.tags().isEmpty() ? null : encryptTags(result.tags(), entryUUID);
+            // Blank means "visible now"; the server fills in its own current time
             LocalDateTime visibleAfter = result.visibleAfterStr().isBlank()
-                    ? LocalDateTime.now().plusSeconds(1)
-                    : LocalDateTime.parse(result.visibleAfterStr(), INPUT_DATE_TIME_FORMATTER);
-            LocalDateTime expiresAt = result.expiresAtStr().isBlank()
                     ? null
-                    : LocalDateTime.parse(result.expiresAtStr(), INPUT_DATE_TIME_FORMATTER);
+                    : LocalDateTime.parse(result.visibleAfterStr(), INPUT_DATE_TIME_FORMATTER);
 
             CreateJournalEntryRequest request = new CreateJournalEntryRequest(entryUUID, encryptedTitle, encryptedContent, encryptedTags,
-                    encryptedMood, visibleAfter, expiresAt);
+                    encryptedMood, visibleAfter);
             try {
                 String requestJson = JsonUtil.getObjectMapper().writeValueAsString(request);
                 HttpRequest httpJournalEntryRequest = HttpRequest.newBuilder()
@@ -71,15 +68,16 @@ public class JournalService {
                         .build();
 
                 var response = this.httpClient.send(httpJournalEntryRequest, HttpResponse.BodyHandlers.ofString());
-                JournalEntryResponse journalEntryResponse = JsonUtil.getObjectMapper().readValue(response.body(), JournalEntryResponse.class);
-                if (response.statusCode() == 201 || response.statusCode() == 200) {
-                    System.out.println();
-                    MessagePrinter.success("Entry saved!");
-                    String title =  decryptContent(journalEntryResponse.encryptedTitle(), journalEntryResponse.entryUUID(), TITLE);
-                    MessagePrinter.info("Your journal entry titled \"" + title + "\" was created on " + journalEntryResponse.createdAt().format(DATE_TIME_FORMATTER));
-                } else {
+                // Check the status first: an error body isn't a JournalEntryResponse
+                if (response.statusCode() != 201 && response.statusCode() != 200) {
                     MessagePrinter.error(" Failed to save entry: " + response.body());
+                    return;
                 }
+                JournalEntryResponse journalEntryResponse = JsonUtil.getObjectMapper().readValue(response.body(), JournalEntryResponse.class);
+                System.out.println();
+                MessagePrinter.success("Entry saved!");
+                String title =  decryptContent(journalEntryResponse.encryptedTitle(), journalEntryResponse.entryUUID(), TITLE);
+                MessagePrinter.info("Your journal entry titled \"" + title + "\" was created on " + journalEntryResponse.createdAt().format(DATE_TIME_FORMATTER));
             } catch (Exception e) {
                 MessagePrinter.error("Failed sending request: " + e.getMessage());
             }
@@ -179,8 +177,8 @@ public class JournalService {
         }
         return new DecryptedJournalGetResponse(journalGetResponse.id(), journalGetResponse.entryUUID(), decryptContent(journalGetResponse.encryptedTitle(), journalGetResponse.entryUUID(), TITLE),
                 decryptContent(journalGetResponse.encryptedContent(), journalGetResponse.entryUUID(), CONTENT), decryptContent(journalGetResponse.encryptedMood(), journalGetResponse.entryUUID(), MOOD),
-                decryptTags(journalGetResponse.encryptedTags(), journalGetResponse.entryUUID(), TAGS), journalGetResponse.createdAt(),
-                journalGetResponse.updatedAt(), journalGetResponse.visibleAfter(), journalGetResponse.expiresAt());
+                decryptTags(journalGetResponse.encryptedTags(), journalGetResponse.entryUUID()), journalGetResponse.createdAt(),
+                journalGetResponse.updatedAt(), journalGetResponse.visibleAfter());
     }
 
     /**
@@ -220,6 +218,9 @@ public class JournalService {
     public DecryptedJournalEntryResponse editEntry(Long id) throws IOException, InterruptedException {
         // Get a journal entry
         DecryptedJournalGetResponse originalEntry = viewEntry(id);
+        if (originalEntry == null) {
+            return null; // viewEntry already printed why (not found, or still locked)
+        }
         CLIMenu.printJournalViewEntries(originalEntry);
 
         CreateEntryPromptResult editedEntry = CLIMenu.promptForEditingJournalEntry(id, this.scanner);
@@ -233,17 +234,13 @@ public class JournalService {
         EncryptedPayload encryptedMood = editedEntry.mood().isBlank() ? null :
                 (!editedEntry.mood().equals(originalEntry.decryptedMood()) ? encryptField(editedEntry.mood(), entryUUD, MOOD) : null);
 
-        List<EncryptedPayload> encryptedTags = editedEntry.tags().isEmpty() ? null :
-                (!editedEntry.tags().equals(originalEntry.decryptedTags()) ? editedEntry.tags().stream().map(x -> encryptField(x, entryUUD, TAGS)).toList() : null);
+        EncryptedPayload encryptedTags = editedEntry.tags().isEmpty() ? null :
+                (!editedEntry.tags().equals(originalEntry.decryptedTags()) ? encryptTags(editedEntry.tags(), entryUUD) : null);
 
         LocalDateTime visibleAfter = editedEntry.visibleAfterStr().isBlank() ? null :
                 LocalDateTime.parse(editedEntry.visibleAfterStr(), INPUT_DATE_TIME_FORMATTER);
-
-        LocalDateTime expiresAt = editedEntry.expiresAtStr().isBlank() ? null :
-                LocalDateTime.parse(editedEntry.expiresAtStr(), INPUT_DATE_TIME_FORMATTER);
-
         UpdateJournalEntryRequest request = new UpdateJournalEntryRequest(entryUUD, encryptedTitle, encryptedContent,
-                encryptedMood, encryptedTags, visibleAfter, expiresAt);
+                encryptedMood, encryptedTags, visibleAfter);
         var editRequestJson = JsonUtil.getObjectMapper().writeValueAsString(request);
 
         // Send the PATCH request to server
@@ -330,8 +327,8 @@ public class JournalService {
         for (JournalGetResponse journalGetResponse: responseList) {
             decryptedJournalGetResponseList.add(new DecryptedJournalGetResponse(journalGetResponse.id(), journalGetResponse.entryUUID(), decryptContent(journalGetResponse.encryptedTitle(), journalGetResponse.entryUUID(), TITLE),
                     decryptContent(journalGetResponse.encryptedContent(), journalGetResponse.entryUUID(), CONTENT), decryptContent(journalGetResponse.encryptedMood(), journalGetResponse.entryUUID(), MOOD),
-                    decryptTags(journalGetResponse.encryptedTags(), journalGetResponse.entryUUID(), TAGS), journalGetResponse.createdAt(),
-                    journalGetResponse.updatedAt(), journalGetResponse.visibleAfter(), journalGetResponse.expiresAt()));
+                    decryptTags(journalGetResponse.encryptedTags(), journalGetResponse.entryUUID()), journalGetResponse.createdAt(),
+                    journalGetResponse.updatedAt(), journalGetResponse.visibleAfter()));
         }
 
         return decryptedJournalGetResponseList;
@@ -364,11 +361,28 @@ public class JournalService {
         }
     }
 
-    private List<String> decryptTags(List<EncryptedPayload> tags, UUID entryUUID, String fieldName) {
-        if (tags.isEmpty()) {
+    /**
+     * All tags are encrypted together as one JSON array. The server can't see how many tags an
+     * entry has, and can't reorder or drop single tags without decryption failing.
+     */
+    EncryptedPayload encryptTags(List<String> tags, UUID entryUUID) {
+        try {
+            return encryptField(JsonUtil.getObjectMapper().writeValueAsString(tags), entryUUID, TAGS);
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException("Could not serialise tags: " + e.getMessage());
+        }
+    }
+
+    List<String> decryptTags(EncryptedPayload encryptedTags, UUID entryUUID) {
+        if (encryptedTags == null) {
             return Collections.emptyList();
         }
-        return tags.stream().map(x -> decryptContent(x, entryUUID, fieldName)).collect(Collectors.toList());
+        String tagsJson = decryptContent(encryptedTags, entryUUID, TAGS);
+        try {
+            return JsonUtil.getObjectMapper().readValue(tagsJson, new TypeReference<List<String>>() {});
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException("Decrypted tags are not valid JSON: " + e.getMessage());
+        }
     }
 
     private EncryptedPayload checkNull(EncryptedPayload encryptedPayload) {

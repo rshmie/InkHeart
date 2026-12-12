@@ -104,4 +104,32 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.message").value("Client is authenticated successfully"))
                 .andExpect(jsonPath("$.jwtToken").isNotEmpty());
     }
+
+    @Test
+    @Order(4)
+    void testRegisterWithInvalidEmailReturnsBadRequest() throws Exception {
+        RegisterSrpRequest request = new RegisterSrpRequest();
+        request.setEmail("not-an-email");
+        request.setSalt("c2FsdA==");
+        request.setVerifier("dmVyaWZpZXI=");
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.email").exists());
+    }
+
+    @Test
+    @Order(3)
+    void testLoginChallengeForUnknownEmailReturnsNotFoundJson() throws Exception {
+        LoginChallengeRequest challengeRequest = new LoginChallengeRequest();
+        challengeRequest.setEmail("nobody@example.com");
+
+        mockMvc.perform(post("/api/auth/login/challenge")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(challengeRequest)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").exists());
+    }
 }

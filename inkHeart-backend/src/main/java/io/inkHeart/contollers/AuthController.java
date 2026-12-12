@@ -6,6 +6,7 @@ import io.inkHeart.dto.*;
 import io.inkHeart.entity.User;
 import io.inkHeart.security.JwtUtil;
 import io.inkHeart.service.AuthService;
+import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -27,17 +28,17 @@ public class AuthController {
     }
 
     @PostMapping("/register")
-    public ResponseEntity<RegisterResponse> registerUser(@RequestBody RegisterSrpRequest srpRequest) {
+    public ResponseEntity<RegisterResponse> registerUser(@Valid @RequestBody RegisterSrpRequest srpRequest) {
         User user = authService.register(srpRequest.getEmail(), srpRequest.getSalt(), srpRequest.getVerifier());
         URI location = ServletUriComponentsBuilder.fromCurrentRequest()
-                .path("/${id}")
+                .path("/{id}")
                 .buildAndExpand(user.getId())
                 .toUri();
         return ResponseEntity.created(location).body(new RegisterResponse(user.getId(), user.getEmail()));
     }
 
     @PostMapping("/login/challenge")
-    public ResponseEntity<LoginChallengeResponse> loginChallenge(@RequestBody LoginChallengeRequest challengeRequest) {
+    public ResponseEntity<LoginChallengeResponse> loginChallenge(@Valid @RequestBody LoginChallengeRequest challengeRequest) {
         var srpServerSession = authService.startLoginChallenge(challengeRequest.getEmail());
 
         // Get the salt and server Public key B and send to client
@@ -51,7 +52,7 @@ public class AuthController {
     }
 
     @PostMapping("/login/verify")
-    public ResponseEntity<FinalLoginResponse> loginVerify(@RequestBody LoginVerifyRequest loginVerifyRequest) {
+    public ResponseEntity<FinalLoginResponse> loginVerify(@Valid @RequestBody LoginVerifyRequest loginVerifyRequest) {
         SRP6ServerSession srpServerSession;
         try {
             srpServerSession = authService.verifyLogin(loginVerifyRequest);

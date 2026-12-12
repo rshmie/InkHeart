@@ -6,6 +6,7 @@ import io.inkHeart.entity.CustomUserDetails;
 import io.inkHeart.entity.JournalEntry;
 import io.inkHeart.entity.User;
 
+import io.inkHeart.exception.EntryLockedException;
 import io.inkHeart.exception.NoJournalEntryFoundException;
 import io.inkHeart.security.JwtUtil;
 import io.inkHeart.service.JournalService;
@@ -89,6 +90,85 @@ class JournalEntryControllerTest {
     }
 
     @Test
+    void testCreateWithoutTitleReturnsBadRequest() throws Exception {
+        CreateJournalEntryRequest request = new CreateJournalEntryRequest(UUID.randomUUID(),
+                null,
+                new EncryptedPayload("encrypted-content", "content-iv"),
+                null, null, null);
+
+        mockMvc.perform(post("/api/journal/create")
+                        .with(csrf())
+                        .with(user(userDetails))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.encryptedTitle").exists());
+    }
+
+    @Test
+    void testCreateWithBlankCipherTextReturnsBadRequest() throws Exception {
+        CreateJournalEntryRequest request = new CreateJournalEntryRequest(UUID.randomUUID(),
+                new EncryptedPayload("encrypted-title", "title-iv"),
+                new EncryptedPayload("", "content-iv"),
+                null, null, null);
+
+        mockMvc.perform(post("/api/journal/create")
+                        .with(csrf())
+                        .with(user(userDetails))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void testGetLockedEntryReturnsForbiddenWithUnlockDate() throws Exception {
+        when(journalService.getCompleteJournalEntryById(testUser, 7L))
+                .thenThrow(new EntryLockedException(LocalDateTime.of(2030, 1, 1, 9, 0)));
+
+        mockMvc.perform(get("/api/journal/7")
+                        .with(csrf())
+                        .with(user(userDetails)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("This entry is locked until 2030-01-01 09:00"));
+    }
+
+    @Test
+    void testUnparseableDateReturnsBadRequestNotServerError() throws Exception {
+        mockMvc.perform(get("/api/journal")
+                        .with(csrf())
+                        .with(user(userDetails))
+                        .param("from", "not-a-date")
+                        .param("to", "2025-07-30 23:59"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").exists());
+    }
+
+    @Test
+    void testUnknownPathReturnsNotFoundNotServerError() throws Exception {
+        mockMvc.perform(get("/api/journal/1/does-not-exist")
+                        .with(csrf())
+                        .with(user(userDetails)))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void testWrongHttpMethodReturnsMethodNotAllowedNotServerError() throws Exception {
+        mockMvc.perform(put("/api/journal/1")
+                        .with(csrf())
+                        .with(user(userDetails)))
+                .andExpect(status().isMethodNotAllowed());
+    }
+
+    @Test
+    void testMissingDateParameterReturnsBadRequestNotServerError() throws Exception {
+        mockMvc.perform(get("/api/journal")
+                        .with(csrf())
+                        .with(user(userDetails))
+                        .param("from", "2025-06-01 00:00"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void testCreateWhenUserIsUnauthenticated() throws Exception {
         var request = createTestJournalEntryRequest();
 
@@ -112,10 +192,10 @@ class JournalEntryControllerTest {
         JournalGetResponse response = new JournalGetResponse(1L, uuid,
                 new EncryptedPayload("encrypted-title", "title-iv"),
                 new EncryptedPayload("encrypted-content", "content-iv"),
-                new EncryptedPayload("encrypted-mood", ""),
-                List.of(new EncryptedPayload("encrypted-tag", "test")),
+                new EncryptedPayload("encrypted-mood", "mood-iv"),
+                new EncryptedPayload("encrypted-tag", "test"),
                 LocalDateTime.now(),
-                null, null, null);
+                null, null);
 
         when(journalService.getCompleteJournalEntryById(testUser, 1L))
                 .thenReturn(response);
@@ -157,14 +237,14 @@ class JournalEntryControllerTest {
         List<JournalGetResponse> responses = List.of(
                 new JournalGetResponse(1L, uuid1, new EncryptedPayload("title1", "title1-iv"),
                         new EncryptedPayload("content1", "content1-iv"), null,
-                                List.of(new EncryptedPayload("encrypted-tag", "entry1")),
+                                new EncryptedPayload("encrypted-tag", "entry1"),
                                 LocalDateTime.now(),
-                                null, null, null),
+                                null, null),
                 new JournalGetResponse(2L, uuid2, new EncryptedPayload("title2", "title2-iv"),
                         new EncryptedPayload("content2", "content2-iv"), null,
-                        List.of(new EncryptedPayload("encrypted-tag", "entry2")),
+                        new EncryptedPayload("encrypted-tag", "entry2"),
                         LocalDateTime.now(),
-                        null, null, null));
+                        null, null));
 
         when(journalService.getAllJournalEntries(testUser.getEmail())).thenReturn(responses);
 
@@ -223,9 +303,8 @@ class JournalEntryControllerTest {
         UpdateJournalEntryRequest updateRequest = new UpdateJournalEntryRequest( uuid,
                 new EncryptedPayload("Updated Title", "updated-iv"),
                 new EncryptedPayload("encrypted-content", "content-iv"),
-                new EncryptedPayload("encrypted-mood", ""),
-                List.of(new EncryptedPayload("encrypted-tag", "test")),
-                null,
+                new EncryptedPayload("encrypted-mood", "mood-iv"),
+                new EncryptedPayload("encrypted-tag", "test"),
                 null
         );
 
@@ -280,10 +359,9 @@ class JournalEntryControllerTest {
         return new CreateJournalEntryRequest( uuid1,
                 new EncryptedPayload("encrypted-title", "title-iv"),
                 new EncryptedPayload("encrypted-content", "content-iv"),
-                List.of(new EncryptedPayload("encrypted-tag", "test")),
-                new EncryptedPayload("encrypted-mood", ""),
-                null,
-                LocalDateTime.of(2030, 1, 1, 12, 0)
+                new EncryptedPayload("encrypted-tag", "test"),
+                new EncryptedPayload("encrypted-mood", "mood-iv"),
+                null
         );
     }
 

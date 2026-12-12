@@ -57,6 +57,22 @@ class CryptoUtilsTest {
     }
 
     @Test
+    public void testSwappedFieldOrEntryFailsToDecrypt() throws Exception {
+        SecretKey key = CryptoUtils.deriveKeyFromPassword("swapTestPassword");
+        UUID entryA = UUID.randomUUID();
+        UUID entryB = UUID.randomUUID();
+        byte[] iv = CryptoUtils.generateIV();
+        CryptoUtils.EncryptionResult title = CryptoUtils.encrypt("Entry A title", key, iv, CryptoUtils.populateAAD(entryA, "title"));
+
+        // Same entry, correct field: works
+        assertEquals("Entry A title", CryptoUtils.decrypt(title.cipherText(), key, iv, CryptoUtils.populateAAD(entryA, "title")));
+        // Moved into another field of the same entry: rejected
+        assertThrows(Exception.class, () -> CryptoUtils.decrypt(title.cipherText(), key, iv, CryptoUtils.populateAAD(entryA, "content")));
+        // Moved into another entry: rejected
+        assertThrows(Exception.class, () -> CryptoUtils.decrypt(title.cipherText(), key, iv, CryptoUtils.populateAAD(entryB, "title")));
+    }
+
+    @Test
     public void testBase64EncodingAndDecoding() {
         String input = "Test string for base64";
         String encoded = CryptoUtils.stringToBase64Encoded(input);

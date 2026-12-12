@@ -1,8 +1,15 @@
 package io.inkHeart.dto;
 
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+
 public class LoginVerifyRequest {
+    @NotBlank @Email @Size(max = 254)
     private String email;
+    @NotBlank @Size(max = 1024)
     private String clientPublicKey; // 'A'
+    @NotBlank @Size(max = 1024)
     private String clientProof;     // 'M1'
     public String getEmail() {
         return email;

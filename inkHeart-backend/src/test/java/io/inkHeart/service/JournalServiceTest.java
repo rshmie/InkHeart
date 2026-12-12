@@ -6,6 +6,7 @@ import io.inkHeart.dto.JournalEntryResponse;
 import io.inkHeart.dto.UpdateJournalEntryRequest;
 import io.inkHeart.entity.JournalEntry;
 import io.inkHeart.entity.User;
+import io.inkHeart.exception.EntryLockedException;
 import io.inkHeart.exception.NoJournalEntryFoundException;
 import io.inkHeart.repository.JournalEntryRepository;
 import org.junit.jupiter.api.Test;
@@ -42,9 +43,54 @@ class JournalServiceTest {
         assertEquals("encrypted-title", entry.getEncryptedTitle().cipherText());
         assertEquals("title-iv", entry.getEncryptedTitle().iv());
         assertEquals("encrypted-content", entry.getEncryptedContent().cipherText());
-        assertEquals(1, entry.getEncryptedTags().size());
+        assertEquals("encrypted-tag", entry.getEncryptedTags().cipherText());
+        assertEquals(LocalDateTime.of(2024, 1, 1, 12, 0), entry.getVisibleAfter());
 
         verify(journalEntryRepository, times(1)).save(any());
+    }
+
+    @Test
+    public void testCreateWithoutVisibleAfterIsVisibleImmediately() {
+        CreateJournalEntryRequest request = new CreateJournalEntryRequest(UUID.randomUUID(),
+                new EncryptedPayload("encrypted-title", "title-iv"),
+                new EncryptedPayload("encrypted-content", "content-iv"),
+                null, null, null);
+        when(journalEntryRepository.save(any())).thenAnswer(x -> x.getArgument(0));
+
+        LocalDateTime before = LocalDateTime.now();
+        JournalEntry entry = journalService.createEntry(new User(), request);
+
+        assertNotNull(entry.getVisibleAfter());
+        assertFalse(entry.getVisibleAfter().isBefore(before));
+        assertFalse(entry.getVisibleAfter().isAfter(LocalDateTime.now()));
+    }
+
+    @Test
+    public void testLockedEntryCannotBeReadOrEdited() {
+        User mockUser = new User();
+        JournalEntry lockedEntry = new JournalEntry();
+        createMockJournalEntry(lockedEntry);
+        lockedEntry.setVisibleAfter(LocalDateTime.now().plusYears(1));
+        when(journalEntryRepository.findByIdAndUser(1L, mockUser)).thenReturn(Optional.of(lockedEntry));
+
+        assertThrows(EntryLockedException.class, () -> journalService.getCompleteJournalEntryById(mockUser, 1L));
+
+        UpdateJournalEntryRequest unlockEarly = new UpdateJournalEntryRequest(UUID.randomUUID(),
+                null, null, null, null, LocalDateTime.now().minusDays(1));
+        assertThrows(EntryLockedException.class, () -> journalService.updateJournalEntryById(mockUser, 1L, unlockEarly));
+        verify(journalEntryRepository, never()).save(any());
+    }
+
+    @Test
+    public void testLockedEntryCanStillBeDeleted() {
+        User mockUser = new User();
+        JournalEntry lockedEntry = new JournalEntry();
+        createMockJournalEntry(lockedEntry);
+        lockedEntry.setVisibleAfter(LocalDateTime.now().plusYears(1));
+        when(journalEntryRepository.findByIdAndUser(1L, mockUser)).thenReturn(Optional.of(lockedEntry));
+
+        assertEquals(1L, journalService.deleteJournalEntryById(mockUser, 1L).id());
+        verify(journalEntryRepository).delete(lockedEntry);
     }
 
     @Test
@@ -52,7 +98,7 @@ class JournalServiceTest {
         JournalEntry mockEntry = new JournalEntry();
         createMockJournalEntry(mockEntry);
 
-        when(journalEntryRepository.findAllByUserEmail(any())).thenReturn(List.of(mockEntry));
+        when(journalEntryRepository.findAllVisibleByUserEmail(any(), any())).thenReturn(List.of(mockEntry));
 
         var entry = journalService.getAllJournalEntries("test@example.com");
 
@@ -114,8 +160,7 @@ class JournalServiceTest {
                 new EncryptedPayload("updated-encrypted-title", "title-iv-updated"),
                 new EncryptedPayload("updated-encrypted-content", "content-iv-updated"),
                 null,
-                List.of(new EncryptedPayload("updated-encrypted-tag", "updated-iv")),
-                null,
+                new EncryptedPayload("updated-encrypted-tag", "updated-iv"),
                 null
         );
         JournalEntryResponse updatedResponse = journalService.updateJournalEntryById(mockUser, 2L, mockUpdateEntry);
@@ -129,7 +174,7 @@ class JournalServiceTest {
         mockEntry.setEncryptedTitle(new EncryptedPayload("encrypted-title", "title-iv"));
         mockEntry.setEncryptedContent(new EncryptedPayload("encrypted-content", "content-iv"));
         mockEntry.setEncryptedMood(new EncryptedPayload("mood", "iv"));
-        mockEntry.setEncryptedTags(List.of(new EncryptedPayload("encrypted-tag", "tag-iv")));
+        mockEntry.setEncryptedTags(new EncryptedPayload("encrypted-tag", "tag-iv"));
         mockEntry.setCreatedAt(LocalDateTime.now());
         mockEntry.setUpdatedAt(LocalDateTime.now());
     }
@@ -138,10 +183,9 @@ class JournalServiceTest {
         return new CreateJournalEntryRequest( UUID.randomUUID(),
                 new EncryptedPayload("encrypted-title", "title-iv"),
                 new EncryptedPayload("encrypted-content", "content-iv"),
-                List.of(new EncryptedPayload("encrypted-tag", "test")),
-                new EncryptedPayload("encrypted-mood", ""),
-                LocalDateTime.of(2024, 1, 1, 12, 0),
-                LocalDateTime.of(2030, 1, 1, 12, 0)
+                new EncryptedPayload("encrypted-tag", "test"),
+                new EncryptedPayload("encrypted-mood", "mood-iv"),
+                LocalDateTime.of(2024, 1, 1, 12, 0)
         );
     }
 }

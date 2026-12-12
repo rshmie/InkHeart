@@ -5,7 +5,6 @@ import io.inkHeart.dto.EncryptedPayload;
 import jakarta.persistence.*;
 
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -20,6 +19,9 @@ public class JournalEntry {
     @JoinColumn(name= "user_id")
     private User user;
 
+    // Encrypted fields are stored as JSON ({cipherText, iv}), which is longer than the plaintext,
+    // so every one of them needs a large-object column rather than the default VARCHAR(255).
+    @Lob
     @Column(nullable = false)
     @Convert(converter = EncryptedPayloadConverter.class)
     private EncryptedPayload encryptedTitle;
@@ -29,15 +31,17 @@ public class JournalEntry {
     @Convert(converter = EncryptedPayloadConverter.class)
     private EncryptedPayload encryptedContent;
 
+    @Lob
     @Convert(converter = EncryptedPayloadConverter.class)
     private EncryptedPayload encryptedMood;
+
+    // All tags, encrypted together as one JSON array
+    @Lob
     @Convert(converter = EncryptedPayloadConverter.class)
-    @ElementCollection
-    private List<EncryptedPayload> encryptedTags;
+    private EncryptedPayload encryptedTags;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     private LocalDateTime visibleAfter;
-    private LocalDateTime expiresAt;
     public Long getId() {
         return id;
     }
@@ -61,7 +65,7 @@ public class JournalEntry {
         return encryptedMood;
     }
 
-    public List<EncryptedPayload> getEncryptedTags() {
+    public EncryptedPayload getEncryptedTags() {
         return encryptedTags;
     }
 
@@ -75,12 +79,7 @@ public class JournalEntry {
 
     public LocalDateTime getVisibleAfter() {
         return visibleAfter;
-    }
-
-    public LocalDateTime getExpiresAt() {
-        return expiresAt;
-    }
-    public void setId(Long id) {
+    }    public void setId(Long id) {
         this.id = id;
     }
     public void setEntryUUID(UUID entryUUID) {
@@ -103,7 +102,7 @@ public class JournalEntry {
         this.encryptedMood = encryptedMood;
     }
 
-    public void setEncryptedTags(List<EncryptedPayload> encryptedTags) {
+    public void setEncryptedTags(EncryptedPayload encryptedTags) {
         this.encryptedTags = encryptedTags;
     }
 
@@ -118,20 +117,16 @@ public class JournalEntry {
     public void setVisibleAfter(LocalDateTime visibleAfter) {
         this.visibleAfter = visibleAfter;
     }
-
-    public void setExpiresAt(LocalDateTime expiresAt) {
-        this.expiresAt = expiresAt;
-    }
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
         if (!(o instanceof JournalEntry that)) return false;
-        return Objects.equals(getId(), that.getId()) && Objects.equals(getEntryUUID(), that.getEntryUUID()) && Objects.equals(getUser(), that.getUser()) && Objects.equals(getEncryptedTitle(), that.getEncryptedTitle()) && Objects.equals(getEncryptedContent(), that.getEncryptedContent()) && Objects.equals(getEncryptedMood(), that.getEncryptedMood()) && Objects.equals(getEncryptedTags(), that.getEncryptedTags()) && Objects.equals(getCreatedAt(), that.getCreatedAt()) && Objects.equals(getUpdatedAt(), that.getUpdatedAt()) && Objects.equals(getVisibleAfter(), that.getVisibleAfter()) && Objects.equals(getExpiresAt(), that.getExpiresAt());
+        return Objects.equals(getId(), that.getId()) && Objects.equals(getEntryUUID(), that.getEntryUUID()) && Objects.equals(getUser(), that.getUser()) && Objects.equals(getEncryptedTitle(), that.getEncryptedTitle()) && Objects.equals(getEncryptedContent(), that.getEncryptedContent()) && Objects.equals(getEncryptedMood(), that.getEncryptedMood()) && Objects.equals(getEncryptedTags(), that.getEncryptedTags()) && Objects.equals(getCreatedAt(), that.getCreatedAt()) && Objects.equals(getUpdatedAt(), that.getUpdatedAt()) && Objects.equals(getVisibleAfter(), that.getVisibleAfter());
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(getId(), getEntryUUID(), getUser(), getEncryptedTitle(), getEncryptedContent(), getEncryptedMood(), getEncryptedTags(), getCreatedAt(), getUpdatedAt(), getVisibleAfter(), getExpiresAt());
+        return Objects.hash(getId(), getEntryUUID(), getUser(), getEncryptedTitle(), getEncryptedContent(), getEncryptedMood(), getEncryptedTags(), getCreatedAt(), getUpdatedAt(), getVisibleAfter());
     }
 
 }

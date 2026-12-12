@@ -1,15 +1,18 @@
 package io.inkHeart.dto;
 
+import jakarta.validation.Valid;
+
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.UUID;
 
+/**
+ * Partial update: fields left null keep their current value.
+ */
 public record UpdateJournalEntryRequest(
         UUID entryUUID,
-        EncryptedPayload encryptedTitle,
-        EncryptedPayload encryptedContent,
-        EncryptedPayload encryptedMood,
-        List<EncryptedPayload> encryptedTags,
-        LocalDateTime visibleAfter,
-        LocalDateTime expiresAt
+        @Valid EncryptedPayload encryptedTitle,
+        @Valid EncryptedPayload encryptedContent,
+        @Valid EncryptedPayload encryptedMood,
+        @Valid EncryptedPayload encryptedTags,
+        LocalDateTime visibleAfter
 ) {}
