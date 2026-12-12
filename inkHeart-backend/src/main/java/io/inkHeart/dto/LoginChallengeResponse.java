@@ -1,8 +1,11 @@
 package io.inkHeart.dto;
 
 public class LoginChallengeResponse {
-    private String salt; // Base64
+    private String salt; // SRP salt, Base64
     private String serverPublicKeyB; // 'B', Base64
+    private String kdfSalt; // Argon2id salt, Base64
+    private KdfParams kdfParams;
+
     public String getSalt() {
         return salt;
     }
@@ -19,4 +22,19 @@ public class LoginChallengeResponse {
         this.serverPublicKeyB = serverPublicKeyB;
     }
 
+    public String getKdfSalt() {
+        return kdfSalt;
+    }
+
+    public void setKdfSalt(String kdfSalt) {
+        this.kdfSalt = kdfSalt;
+    }
+
+    public KdfParams getKdfParams() {
+        return kdfParams;
+    }
+
+    public void setKdfParams(KdfParams kdfParams) {
+        this.kdfParams = kdfParams;
+    }
 }

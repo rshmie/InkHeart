@@ -1,6 +1,7 @@
 package io.inkHeart.repository;
 
 import io.inkHeart.dto.EncryptedPayload;
+import io.inkHeart.dto.KdfParams;
 import io.inkHeart.entity.JournalEntry;
 import io.inkHeart.entity.User;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,6 +32,9 @@ class JournalEntryRepositoryTest {
         user.setEmail("repo-test@example.com");
         user.setSrpSalt(new byte[16]);
         user.setSrpVerifier(new byte[256]);
+        user.setKdfSalt(new byte[16]);
+        user.setKdfParams(new KdfParams(1, 65536, 3, 1));
+        user.setWrappedAccountKey(new EncryptedPayload("wrapped-account-key", "AAAAAAAAAAAAAAAA"));
         entityManager.persist(user);
     }
 
@@ -96,6 +100,7 @@ class JournalEntryRepositoryTest {
         JournalEntry entry = new JournalEntry();
         entry.setUser(user);
         entry.setEntryUUID(UUID.randomUUID());
+        entry.setWrappedEntryKey(new EncryptedPayload("wrapped-entry-key", "AAAAAAAAAAAAAAAA"));
         entry.setEncryptedTitle(new EncryptedPayload("title-cipher", "AAAAAAAAAAAAAAAA"));
         entry.setEncryptedContent(new EncryptedPayload("content-cipher", "AAAAAAAAAAAAAAAA"));
         entry.setCreatedAt(LocalDateTime.now());

@@ -4,21 +4,28 @@ import com.nimbusds.srp6.SRP6ClientCredentials;
 import com.nimbusds.srp6.SRP6ClientSession;
 import com.nimbusds.srp6.SRP6CryptoParams;
 import com.nimbusds.srp6.SRP6Exception;
+import io.inkHeart.cli.crypto.CryptoUtils;
+import io.inkHeart.cli.crypto.KeyDerivation;
+import io.inkHeart.cli.crypto.KeyDerivation.PasswordKeys;
 import io.inkHeart.cli.dto.FinalLoginResponse;
 import io.inkHeart.cli.dto.LoginChallengeRequest;
 import io.inkHeart.cli.dto.LoginChallengeResponse;
 import io.inkHeart.cli.dto.LoginVerifyRequest;
 import io.inkHeart.cli.util.JsonUtil;
 
+import javax.crypto.SecretKey;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.security.GeneralSecurityException;
 import java.util.Base64;
 
 import static io.inkHeart.cli.CliApplication.API_URL;
+import static io.inkHeart.cli.crypto.CryptoConstants.SRP_BITS;
+import static io.inkHeart.cli.crypto.CryptoConstants.SRP_HASH;
 
 public class LoginService {
 
@@ -27,27 +34,70 @@ public class LoginService {
     public LoginService(HttpClient httpClient) {
         this.httpClient = httpClient;
     }
-    public FinalLoginResponse handleLogin(String email, String password) throws IOException, InterruptedException {
-        var loginChallengeResponse = getLoginChallengeResponse(email);
-        if (loginChallengeResponse == null) {
-            return new FinalLoginResponse("", "", "Login failed: Invalid email or server error.");
-        }
-        byte[] salt = Base64.getDecoder().decode(loginChallengeResponse.getSalt());
-        BigInteger serverPublicKeyB = new BigInteger(Base64.getDecoder().decode(loginChallengeResponse.getServerPublicKeyB()));
 
-        // Compute the proof and Verify ( M2 for mutual authentication - TO DO.)
-        FinalLoginResponse finalLoginResponse = getLoginVerifyResponse(email, password, salt, serverPublicKeyB);
-        if (finalLoginResponse == null) {
-            return new FinalLoginResponse("", "", "Login failed!");
+    /**
+     * SRP login, then unlock the account key:
+     * <ol>
+     *     <li>Ask the server for the SRP salt, its public value B, and this account's Argon2id salt and settings.</li>
+     *     <li>Derive the auth key and key-encryption key from the password.</li>
+     *     <li>Prove knowledge of the auth key (SRP, A and M1) without sending it.</li>
+     *     <li>Unwrap the account key the server returns after a successful proof.</li>
+     * </ol>
+     */
+    public LoginResult handleLogin(String email, char[] password) throws IOException, InterruptedException {
+        LoginChallengeResponse challenge = getLoginChallengeResponse(email);
+        if (challenge == null) {
+            return LoginResult.failure("Login failed: Invalid email or server error.");
         }
-        return finalLoginResponse;
+
+        PasswordKeys passwordKeys;
+        try {
+            passwordKeys = KeyDerivation.derivePasswordKeys(password, decode(challenge.getKdfSalt()), challenge.getKdfParams());
+        } catch (IllegalArgumentException e) {
+            return LoginResult.failure("Login failed: the server sent unsafe key-derivation settings.");
+        }
+
+        try {
+            SRP6ClientSession clientSession = new SRP6ClientSession();
+            clientSession.step1(email, passwordKeys.srpPassword());
+
+            // Compute the shared secret 'S' and the client's proof 'M1'
+            SRP6ClientCredentials clientProof;
+            try {
+                clientProof = clientSession.step2(SRP6CryptoParams.getInstance(SRP_BITS, SRP_HASH),
+                        new BigInteger(1, decode(challenge.getSalt())),
+                        new BigInteger(1, decode(challenge.getServerPublicKeyB())));
+            } catch (SRP6Exception e) {
+                return LoginResult.failure("Login failed: the server's response was invalid.");
+            }
+
+            LoginVerifyRequest verifyRequest = new LoginVerifyRequest();
+            verifyRequest.setEmail(email);
+            verifyRequest.setClientPublicKey(Base64.getEncoder().encodeToString(clientProof.A.toByteArray()));
+            verifyRequest.setClientProof(Base64.getEncoder().encodeToString(clientProof.M1.toByteArray()));
+
+            FinalLoginResponse verifyResponse = sendLoginVerify(verifyRequest);
+            if (verifyResponse == null || verifyResponse.wrappedAccountKey() == null) {
+                return LoginResult.failure("Login failed. Please check your password.");
+            }
+
+            SecretKey accountKey;
+            try {
+                accountKey = CryptoUtils.unwrapKey(passwordKeys.keyEncryptionKey(), verifyResponse.wrappedAccountKey(), CryptoUtils.accountKeyAAD());
+            } catch (GeneralSecurityException e) {
+                return LoginResult.failure("Login failed: could not unlock your journal key.");
+            }
+            return LoginResult.success(verifyResponse.jwtToken(), accountKey);
+        } finally {
+            passwordKeys.wipe();
+        }
     }
 
     /**
      * Sends the request to /login/challenge and gets response back from the server
      *
      * @param email - User ID used to log in
-     * @return LoginChallengeResponse consisting of salt and server's Public Key Value B
+     * @return LoginChallengeResponse, or null if the server refused
      */
     LoginChallengeResponse getLoginChallengeResponse(String email) throws IOException, InterruptedException {
         String challengeRequestJson = JsonUtil.getObjectMapper().writeValueAsString(new LoginChallengeRequest(email));
@@ -58,9 +108,7 @@ public class LoginService {
                 .POST(HttpRequest.BodyPublishers.ofString(challengeRequestJson))
                 .build();
 
-        // Send the request and get the response
-        var challengeResponse = this.httpClient.send(challengeHttpRequest,
-                HttpResponse.BodyHandlers.ofString());
+        var challengeResponse = this.httpClient.send(challengeHttpRequest, HttpResponse.BodyHandlers.ofString());
         if (challengeResponse.statusCode() != 200) {
             return null;
         }
@@ -68,50 +116,29 @@ public class LoginService {
     }
 
     /**
+     * Sends A and M1 to /login/verify.
      *
-     * @param email - User id used for login
-     * @param password - Password used for login
-     * @param salt - Salt
-     * @param serverPublicKeyB - server's Public key value B
-     * @return FinalLoginResponse consisting of Server's proof M2 and JWT token upon successful verification from the server.
-
-     * Client sends the requests to /login/verify once the challenge succeeds. It sends it's public Key,
-     * and it's computed proof M1 to the server and server verifies it. Upon the success verification, server sends back
-     * the response with its proof M2 and JWT token
-     *
+     * @return the server's proof M2, the JWT and the wrapped account key, or null if the server refused
      */
-    FinalLoginResponse getLoginVerifyResponse(String email, String password, byte[] salt, BigInteger serverPublicKeyB) throws IOException, InterruptedException {
-        SRP6CryptoParams cryptoParams = SRP6CryptoParams.getInstance(2048, "SHA-256");
-        SRP6ClientSession clientSession = new SRP6ClientSession();
-        clientSession.step1(email, password);
-
-        // Computes the shared secret 'S' and the client's proof 'M1'
-        SRP6ClientCredentials clientProof;
-        try {
-            clientProof = clientSession.step2(cryptoParams, new BigInteger(1, salt), serverPublicKeyB);
-        } catch (SRP6Exception e) {
-            return new FinalLoginResponse("", "", "Login failed, Invalid user credentials: " + e.getMessage()); // is printing e.getMessage needed?
-        }
-
-        String clientPublicKeyABase64 = Base64.getEncoder().encodeToString(clientProof.A.toByteArray());
-        String clientProofM1Base64 = Base64.getEncoder().encodeToString(clientProof.M1.toByteArray());
-
-        LoginVerifyRequest loginVerifyRequest = new LoginVerifyRequest();
-        loginVerifyRequest.setEmail(email);
-        loginVerifyRequest.setClientPublicKey(clientPublicKeyABase64);
-        loginVerifyRequest.setClientProof(clientProofM1Base64);
-
-        var verifyRequest = JsonUtil.getObjectMapper().writeValueAsString(loginVerifyRequest);
+    FinalLoginResponse sendLoginVerify(LoginVerifyRequest verifyRequest) throws IOException, InterruptedException {
+        var verifyRequestJson = JsonUtil.getObjectMapper().writeValueAsString(verifyRequest);
         HttpRequest verifyHttpRequest = HttpRequest.newBuilder()
                 .uri(URI.create(API_URL + "/login/verify"))
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(verifyRequest))
+                .POST(HttpRequest.BodyPublishers.ofString(verifyRequestJson))
                 .build();
 
         var loginVerifyResponse = this.httpClient.send(verifyHttpRequest, HttpResponse.BodyHandlers.ofString());
         if (loginVerifyResponse.statusCode() != 200) {
-            return new FinalLoginResponse("", "", "Login failed, Please check your password! Server returned with code: " + loginVerifyResponse.statusCode());
+            return null;
         }
         return JsonUtil.getObjectMapper().readValue(loginVerifyResponse.body(), FinalLoginResponse.class);
+    }
+
+    private static byte[] decode(String base64) {
+        if (base64 == null) {
+            throw new IllegalArgumentException("Missing value in the server's response");
+        }
+        return Base64.getDecoder().decode(base64);
     }
 }

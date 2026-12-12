@@ -4,10 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nimbusds.srp6.SRP6ClientSession;
 import com.nimbusds.srp6.SRP6CryptoParams;
 import com.nimbusds.srp6.SRP6VerifierGenerator;
-import io.inkHeart.dto.LoginChallengeRequest;
-import io.inkHeart.dto.LoginChallengeResponse;
-import io.inkHeart.dto.LoginVerifyRequest;
-import io.inkHeart.dto.RegisterSrpRequest;
+import io.inkHeart.dto.*;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -20,108 +17,77 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.math.BigInteger;
-import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.Base64;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/**
+ * Plays the client's side of the protocol with Nimbus SRP directly. The server never sees the
+ * password or the keys, so the "SRP password" here stands in for the client's Argon2-derived auth key.
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class AuthControllerTest {
+    private static final SRP6CryptoParams SRP_PARAMS = SRP6CryptoParams.getInstance(2048, "SHA-256");
+    private static final String TEST_EMAIL = "testuser@example.com";
+    private static final String TEST_AUTH_KEY = "base64-of-the-clients-auth-key";
+    private static final byte[] KDF_SALT = randomBytes(16);
+    private static final KdfParams KDF_PARAMS = new KdfParams(1, 65536, 3, 1);
+    private static final EncryptedPayload WRAPPED_ACCOUNT_KEY = new EncryptedPayload("wrapped-account-key", "AAAAAAAAAAAAAAAA");
 
     @Autowired
     private MockMvc mockMvc;
     @Autowired
     private ObjectMapper objectMapper;
-    private static final String TEST_EMAIL = "testuser@example.com";
-    private static final String TEST_PASSWORD = "my-strong-password-123";
 
     @Test
     @Order(1)
     void testRegisterUser() throws Exception {
-        // Test-side Client Logic (for registration)
-        SRP6CryptoParams cryptoParams = SRP6CryptoParams.getInstance(2048, "SHA-256");
-        SRP6VerifierGenerator verifierGenerator = new SRP6VerifierGenerator(cryptoParams);
-        byte[] salt = verifierGenerator.generateRandomSalt();
-        BigInteger verifier = verifierGenerator.generateVerifier(salt, TEST_EMAIL.getBytes(StandardCharsets.UTF_8), TEST_PASSWORD.getBytes(StandardCharsets.UTF_8));
-
-        RegisterSrpRequest request = new RegisterSrpRequest();
-        request.setEmail(TEST_EMAIL);
-        request.setSalt(Base64.getEncoder().encodeToString(salt));
-        request.setVerifier(Base64.getEncoder().encodeToString(verifier.toByteArray()));
-
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
+                        .content(objectMapper.writeValueAsString(registration(TEST_EMAIL, TEST_AUTH_KEY))))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.email").value(TEST_EMAIL));
     }
 
     @Test
     @Order(2)
-    void testFullLoginFlow() throws Exception {
-        // LOGIN CHALLENGE
-        LoginChallengeRequest challengeRequest = new LoginChallengeRequest();
-        challengeRequest.setEmail(TEST_EMAIL);
-
-        MvcResult challengeResult = mockMvc.perform(post("/api/auth/login/challenge")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(challengeRequest)))
-                .andExpect(status().isOk())
-                .andReturn();
-
-        // Extract salt and server public key 'B' from the response
-        String responseBody = challengeResult.getResponse().getContentAsString();
-        LoginChallengeResponse challengeResponse = objectMapper.readValue(responseBody, LoginChallengeResponse.class);
-        BigInteger salt = new BigInteger(1, Base64.getDecoder().decode(challengeResponse.getSalt()));
-        BigInteger serverPublicKeyB = new BigInteger(1, Base64.getDecoder().decode(challengeResponse.getServerPublicKeyB()));
-
-        // Test-side Client Logic (SRP calculations)
-        SRP6CryptoParams cryptoParams = SRP6CryptoParams.getInstance(2048, "SHA-256");
-        SRP6ClientSession clientSession = new SRP6ClientSession();
-        clientSession.step1(TEST_EMAIL, TEST_PASSWORD);
-        // Use the salt and B from the server to compute the client proof M1
-        clientSession.step2(cryptoParams, salt, serverPublicKeyB);
-
-        // Get the client public key 'A' and proof 'M1'
-        BigInteger clientPublicKeyA = clientSession.getPublicClientValue();
-        BigInteger clientProofM1 = clientSession.getClientEvidenceMessage();
-
-
-        // LOGIN VERIFY
-        LoginVerifyRequest verifyRequest = new LoginVerifyRequest();
-        verifyRequest.setEmail(TEST_EMAIL);
-        verifyRequest.setClientPublicKey(Base64.getEncoder().encodeToString(clientPublicKeyA.toByteArray()));
-        verifyRequest.setClientProof(Base64.getEncoder().encodeToString(clientProofM1.toByteArray()));
+    void testFullLoginFlowReturnsKdfSettingsAndWrappedAccountKey() throws Exception {
+        LoginChallengeResponse challenge = challenge(TEST_EMAIL);
+        // The client needs these to derive its keys again
+        assertEquals(Base64.getEncoder().encodeToString(KDF_SALT), challenge.getKdfSalt());
+        assertEquals(KDF_PARAMS, challenge.getKdfParams());
 
         mockMvc.perform(post("/api/auth/login/verify")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(verifyRequest)))
+                        .content(objectMapper.writeValueAsString(clientProof(TEST_EMAIL, TEST_AUTH_KEY, challenge))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.message").value("Client is authenticated successfully"))
-                .andExpect(jsonPath("$.jwtToken").isNotEmpty());
-    }
-
-    @Test
-    @Order(4)
-    void testRegisterWithInvalidEmailReturnsBadRequest() throws Exception {
-        RegisterSrpRequest request = new RegisterSrpRequest();
-        request.setEmail("not-an-email");
-        request.setSalt("c2FsdA==");
-        request.setVerifier("dmVyaWZpZXI=");
-
-        mockMvc.perform(post("/api/auth/register")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.email").exists());
+                .andExpect(jsonPath("$.jwtToken").isNotEmpty())
+                .andExpect(jsonPath("$.serverProofM2").isNotEmpty())
+                .andExpect(jsonPath("$.wrappedAccountKey.cipherText").value(WRAPPED_ACCOUNT_KEY.cipherText()));
     }
 
     @Test
     @Order(3)
+    void testWrongPasswordIsRejectedWithoutReleasingTheAccountKey() throws Exception {
+        LoginChallengeResponse challenge = challenge(TEST_EMAIL);
+
+        mockMvc.perform(post("/api/auth/login/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(clientProof(TEST_EMAIL, "wrong-auth-key", challenge))))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.jwtToken").doesNotExist())
+                .andExpect(jsonPath("$.wrappedAccountKey").doesNotExist());
+    }
+
+    @Test
+    @Order(4)
     void testLoginChallengeForUnknownEmailReturnsNotFoundJson() throws Exception {
         LoginChallengeRequest challengeRequest = new LoginChallengeRequest();
         challengeRequest.setEmail("nobody@example.com");
@@ -131,5 +97,77 @@ class AuthControllerTest {
                         .content(objectMapper.writeValueAsString(challengeRequest)))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").exists());
+    }
+
+    @Test
+    @Order(5)
+    void testRegisterWithInvalidEmailReturnsBadRequest() throws Exception {
+        RegisterSrpRequest request = registration("not-an-email", TEST_AUTH_KEY);
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.email").exists());
+    }
+
+    @Test
+    @Order(6)
+    void testRegisterWithoutWrappedAccountKeyReturnsBadRequest() throws Exception {
+        RegisterSrpRequest request = registration("no-key@example.com", TEST_AUTH_KEY);
+        request.setWrappedAccountKey(null);
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.wrappedAccountKey").exists());
+    }
+
+    private static RegisterSrpRequest registration(String email, String srpPassword) {
+        SRP6VerifierGenerator verifierGenerator = new SRP6VerifierGenerator(SRP_PARAMS);
+        // BigInteger salt, as the real client does: raw salt bytes starting with 0x00 used to break login
+        BigInteger salt = new BigInteger(1, verifierGenerator.generateRandomSalt());
+        BigInteger verifier = verifierGenerator.generateVerifier(salt, email, srpPassword);
+
+        RegisterSrpRequest request = new RegisterSrpRequest();
+        request.setEmail(email);
+        request.setSalt(Base64.getEncoder().encodeToString(salt.toByteArray()));
+        request.setVerifier(Base64.getEncoder().encodeToString(verifier.toByteArray()));
+        request.setKdfSalt(Base64.getEncoder().encodeToString(KDF_SALT));
+        request.setKdfParams(KDF_PARAMS);
+        request.setWrappedAccountKey(WRAPPED_ACCOUNT_KEY);
+        return request;
+    }
+
+    private LoginChallengeResponse challenge(String email) throws Exception {
+        LoginChallengeRequest challengeRequest = new LoginChallengeRequest();
+        challengeRequest.setEmail(email);
+        MvcResult result = mockMvc.perform(post("/api/auth/login/challenge")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(challengeRequest)))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readValue(result.getResponse().getContentAsString(), LoginChallengeResponse.class);
+    }
+
+    private static LoginVerifyRequest clientProof(String email, String srpPassword, LoginChallengeResponse challenge) throws Exception {
+        SRP6ClientSession clientSession = new SRP6ClientSession();
+        clientSession.step1(email, srpPassword);
+        clientSession.step2(SRP_PARAMS,
+                new BigInteger(1, Base64.getDecoder().decode(challenge.getSalt())),
+                new BigInteger(1, Base64.getDecoder().decode(challenge.getServerPublicKeyB())));
+
+        LoginVerifyRequest verifyRequest = new LoginVerifyRequest();
+        verifyRequest.setEmail(email);
+        verifyRequest.setClientPublicKey(Base64.getEncoder().encodeToString(clientSession.getPublicClientValue().toByteArray()));
+        verifyRequest.setClientProof(Base64.getEncoder().encodeToString(clientSession.getClientEvidenceMessage().toByteArray()));
+        return verifyRequest;
+    }
+
+    private static byte[] randomBytes(int length) {
+        byte[] bytes = new byte[length];
+        new SecureRandom().nextBytes(bytes);
+        return bytes;
     }
 }

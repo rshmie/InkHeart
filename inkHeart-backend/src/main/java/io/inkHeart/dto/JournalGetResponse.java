@@ -9,6 +9,7 @@ import java.util.UUID;
 public record JournalGetResponse (
         Long id,
         UUID entryUUID,
+        EncryptedPayload wrappedEntryKey, // this entry's key, encrypted with the account key
         EncryptedPayload encryptedTitle,
         EncryptedPayload encryptedContent,
         EncryptedPayload encryptedMood,

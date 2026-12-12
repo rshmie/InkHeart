@@ -14,6 +14,7 @@ import java.util.UUID;
 */
 public record CreateJournalEntryRequest(
         @NotNull UUID entryUUID,
+        @NotNull @Valid EncryptedPayload wrappedEntryKey, // this entry's key, encrypted with the account key
         @NotNull @Valid EncryptedPayload encryptedTitle,
         @NotNull @Valid EncryptedPayload encryptedContent,
         @Valid EncryptedPayload encryptedTags,

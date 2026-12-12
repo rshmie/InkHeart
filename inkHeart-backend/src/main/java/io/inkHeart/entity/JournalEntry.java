@@ -19,6 +19,12 @@ public class JournalEntry {
     @JoinColumn(name= "user_id")
     private User user;
 
+    // This entry's own key, encrypted on the client with the account key
+    @Lob
+    @Column(nullable = false)
+    @Convert(converter = EncryptedPayloadConverter.class)
+    private EncryptedPayload wrappedEntryKey;
+
     // Encrypted fields are stored as JSON ({cipherText, iv}), which is longer than the plaintext,
     // so every one of them needs a large-object column rather than the default VARCHAR(255).
     @Lob
@@ -51,6 +57,14 @@ public class JournalEntry {
 
     public User getUser() {
         return user;
+    }
+
+    public EncryptedPayload getWrappedEntryKey() {
+        return wrappedEntryKey;
+    }
+
+    public void setWrappedEntryKey(EncryptedPayload wrappedEntryKey) {
+        this.wrappedEntryKey = wrappedEntryKey;
     }
 
     public EncryptedPayload getEncryptedTitle() {

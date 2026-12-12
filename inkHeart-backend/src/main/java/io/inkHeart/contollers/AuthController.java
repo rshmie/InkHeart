@@ -1,12 +1,12 @@
 package io.inkHeart.contollers;
 
 import com.nimbusds.srp6.SRP6Exception;
-import com.nimbusds.srp6.SRP6ServerSession;
 import io.inkHeart.dto.*;
 import io.inkHeart.entity.User;
 import io.inkHeart.security.JwtUtil;
 import io.inkHeart.service.AuthService;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -29,7 +29,7 @@ public class AuthController {
 
     @PostMapping("/register")
     public ResponseEntity<RegisterResponse> registerUser(@Valid @RequestBody RegisterSrpRequest srpRequest) {
-        User user = authService.register(srpRequest.getEmail(), srpRequest.getSalt(), srpRequest.getVerifier());
+        User user = authService.register(srpRequest);
         URI location = ServletUriComponentsBuilder.fromCurrentRequest()
                 .path("/{id}")
                 .buildAndExpand(user.getId())
@@ -37,37 +37,30 @@ public class AuthController {
         return ResponseEntity.created(location).body(new RegisterResponse(user.getId(), user.getEmail()));
     }
 
+    /** Returns the SRP salt, the server's public value B, and the account's Argon2id salt and settings. */
     @PostMapping("/login/challenge")
     public ResponseEntity<LoginChallengeResponse> loginChallenge(@Valid @RequestBody LoginChallengeRequest challengeRequest) {
-        var srpServerSession = authService.startLoginChallenge(challengeRequest.getEmail());
-
-        // Get the salt and server Public key B and send to client
-        String serverPublicKeyB64 = Base64.getEncoder().encodeToString(srpServerSession.getPublicServerValue().toByteArray());
-        String saltB64 = Base64.getEncoder().encodeToString(srpServerSession.getSalt().toByteArray());
-        LoginChallengeResponse challengeResponse = new LoginChallengeResponse();
-        challengeResponse.setServerPublicKeyB(serverPublicKeyB64);
-        challengeResponse.setSalt(saltB64);
-
-        return ResponseEntity.ok(challengeResponse);
+        return ResponseEntity.ok(authService.startLoginChallenge(challengeRequest.getEmail()));
     }
 
     @PostMapping("/login/verify")
     public ResponseEntity<FinalLoginResponse> loginVerify(@Valid @RequestBody LoginVerifyRequest loginVerifyRequest) {
-        SRP6ServerSession srpServerSession;
+        AuthService.VerifiedLogin verifiedLogin;
         try {
-            srpServerSession = authService.verifyLogin(loginVerifyRequest);
+            verifiedLogin = authService.verifyLogin(loginVerifyRequest);
         } catch (SRP6Exception e) {
-            return ResponseEntity.badRequest().body(new FinalLoginResponse(null, null, "Login Failed! Please check your password"));
+            verifiedLogin = null;
         }
-        if (srpServerSession == null) {
-            return ResponseEntity.badRequest().body(new FinalLoginResponse(null, null, "Login Failed! Please check your password"));
+        if (verifiedLogin == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(new FinalLoginResponse(null, null, "Login Failed! Please check your password", null));
         }
 
-        /* Get the proof M2 once client is authenticated successfully and clean the session */
-        String serverProofM2 = Base64.getEncoder().encodeToString(srpServerSession.getServerEvidenceMessage().toByteArray());
-        authService.getSrpSessionsMap().remove(loginVerifyRequest.getEmail());
-
-        String jwtToken = jwtUtil.generateToken(loginVerifyRequest.getEmail());
-        return ResponseEntity.ok(new FinalLoginResponse(serverProofM2, jwtToken, "Client is authenticated successfully"));
+        // The client checks M2 to confirm this server really holds its verifier.
+        // The wrapped account key is only released after a successful proof.
+        String serverProofM2 = Base64.getEncoder().encodeToString(verifiedLogin.serverProofM2().toByteArray());
+        String jwtToken = jwtUtil.generateToken(verifiedLogin.user().getEmail());
+        return ResponseEntity.ok(new FinalLoginResponse(serverProofM2, jwtToken, "Client is authenticated successfully",
+                verifiedLogin.user().getWrappedAccountKey()));
     }
 }

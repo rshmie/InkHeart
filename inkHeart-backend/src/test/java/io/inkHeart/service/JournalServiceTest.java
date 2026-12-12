@@ -30,6 +30,7 @@ class JournalServiceTest {
     private JournalEntryRepository journalEntryRepository;
     @InjectMocks
     private JournalService journalService;
+    private static final EncryptedPayload WRAPPED_KEY = new EncryptedPayload("wrapped-entry-key", "AAAAAAAAAAAAAAAA");
 
     @Test
     public void testCreateJournalEntry() {
@@ -44,6 +45,7 @@ class JournalServiceTest {
         assertEquals("title-iv", entry.getEncryptedTitle().iv());
         assertEquals("encrypted-content", entry.getEncryptedContent().cipherText());
         assertEquals("encrypted-tag", entry.getEncryptedTags().cipherText());
+        assertEquals(WRAPPED_KEY, entry.getWrappedEntryKey());
         assertEquals(LocalDateTime.of(2024, 1, 1, 12, 0), entry.getVisibleAfter());
 
         verify(journalEntryRepository, times(1)).save(any());
@@ -51,7 +53,7 @@ class JournalServiceTest {
 
     @Test
     public void testCreateWithoutVisibleAfterIsVisibleImmediately() {
-        CreateJournalEntryRequest request = new CreateJournalEntryRequest(UUID.randomUUID(),
+        CreateJournalEntryRequest request = new CreateJournalEntryRequest(UUID.randomUUID(), WRAPPED_KEY,
                 new EncryptedPayload("encrypted-title", "title-iv"),
                 new EncryptedPayload("encrypted-content", "content-iv"),
                 null, null, null);
@@ -180,7 +182,7 @@ class JournalServiceTest {
     }
 
     private static CreateJournalEntryRequest mockCreateJournalEntry() {
-        return new CreateJournalEntryRequest( UUID.randomUUID(),
+        return new CreateJournalEntryRequest(UUID.randomUUID(), WRAPPED_KEY,
                 new EncryptedPayload("encrypted-title", "title-iv"),
                 new EncryptedPayload("encrypted-content", "content-iv"),
                 new EncryptedPayload("encrypted-tag", "test"),

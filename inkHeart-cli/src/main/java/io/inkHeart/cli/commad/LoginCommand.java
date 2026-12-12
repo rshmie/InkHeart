@@ -1,12 +1,12 @@
 package io.inkHeart.cli.commad;
 
+import io.inkHeart.cli.service.auth.LoginResult;
 import io.inkHeart.cli.service.auth.LoginService;
-import io.inkHeart.cli.crypto.CryptoUtils;
-import io.inkHeart.cli.dto.FinalLoginResponse;
 import io.inkHeart.cli.util.MessagePrinter;
 import picocli.CommandLine;
 
 import java.net.http.HttpClient;
+import java.util.Arrays;
 import java.util.Scanner;
 import java.util.concurrent.Callable;
 
@@ -31,31 +31,28 @@ public class LoginCommand implements Callable<Integer> {
             MessagePrinter.error("Could not read your password.");
             return 1;
         }
-        String password = new String(passwordChars);
 
         MessagePrinter.info("Initialising secure login...");
 
-        FinalLoginResponse loginResponse;
+        LoginResult loginResult;
         try {
-            loginResponse = new LoginService(HttpClient.newHttpClient()).handleLogin(email, password);
-            if (loginResponse.jwtToken().isEmpty()) {
-                MessagePrinter.error("Login failed. Please check your credentials and try again.");
-                return 1;
-            }
+            loginResult = new LoginService(HttpClient.newHttpClient()).handleLogin(email, passwordChars);
         } catch (Exception e) {
             MessagePrinter.error("Login failed: " + e.getMessage());
+            return 1;
+        } finally {
+            // The password is only needed to derive the keys. Clear it now.
+            Arrays.fill(passwordChars, '\0');
+        }
+        if (!loginResult.succeeded()) {
+            MessagePrinter.error(loginResult.message());
             return 1;
         }
 
         MessagePrinter.success("Login successful - Welcome back, " + email + "!");
 
-        //
-        // TODO: Here you would proceed to the post-login functionality
-        // For example, show a new menu: [1] New Entry, [2] List Entries, [3] Logout
-        //
         try {
-            new InteractiveJournalUserSession(loginResponse.jwtToken(),
-                    CryptoUtils.deriveKeyFromPassword(password)).start();
+            new InteractiveJournalUserSession(loginResult.jwtToken(), loginResult.accountKey()).start();
         } catch (Exception e) {
             MessagePrinter.error("Error while processing journal operation " + e.getMessage());
             return 1;

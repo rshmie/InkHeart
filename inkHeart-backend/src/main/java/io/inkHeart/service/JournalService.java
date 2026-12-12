@@ -25,6 +25,7 @@ public class JournalService {
         JournalEntry journalEntry = new JournalEntry();
         journalEntry.setUser(user);
         journalEntry.setEntryUUID(request.entryUUID());
+        journalEntry.setWrappedEntryKey(request.wrappedEntryKey());
         journalEntry.setEncryptedTitle(request.encryptedTitle());
         journalEntry.setEncryptedContent(request.encryptedContent());
         journalEntry.setEncryptedMood(request.encryptedMood());
@@ -113,12 +114,12 @@ public class JournalService {
     }
 
     private JournalEntryResponse mapToSummary(JournalEntry entry) {
-        return new JournalEntryResponse(entry.getId(), entry.getEntryUUID(), entry.getEncryptedTitle(),
+        return new JournalEntryResponse(entry.getId(), entry.getEntryUUID(), entry.getWrappedEntryKey(), entry.getEncryptedTitle(),
                 entry.getCreatedAt(), entry.getUpdatedAt());
     }
 
     private JournalGetResponse mapToResponse(JournalEntry entry) {
-        return new JournalGetResponse(entry.getId(), entry.getEntryUUID(),
+        return new JournalGetResponse(entry.getId(), entry.getEntryUUID(), entry.getWrappedEntryKey(),
                 entry.getEncryptedTitle(),
                 entry.getEncryptedContent(),
                 entry.getEncryptedMood(),
