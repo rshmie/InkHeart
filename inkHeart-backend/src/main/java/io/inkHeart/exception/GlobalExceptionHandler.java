@@ -27,11 +27,6 @@ public class GlobalExceptionHandler {
         return error(HttpStatus.NOT_FOUND, ex.getMessage());
     }
 
-    @ExceptionHandler(EmailNotFoundException.class)
-    public ResponseEntity<Map<String, String>> handleEmailNotFound(EmailNotFoundException ex) {
-        return error(HttpStatus.NOT_FOUND, ex.getMessage());
-    }
-
     @ExceptionHandler(EntryLockedException.class)
     public ResponseEntity<Map<String, String>> handleEntryLocked(EntryLockedException ex) {
         return error(HttpStatus.FORBIDDEN, ex.getMessage());

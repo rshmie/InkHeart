@@ -21,6 +21,7 @@ import java.security.SecureRandom;
 import java.util.Base64;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -88,15 +89,50 @@ class AuthControllerTest {
 
     @Test
     @Order(4)
-    void testLoginChallengeForUnknownEmailReturnsNotFoundJson() throws Exception {
-        LoginChallengeRequest challengeRequest = new LoginChallengeRequest();
-        challengeRequest.setEmail("nobody@example.com");
+    void testUnknownEmailGetsAChallengeThatLooksLikeARealOne() throws Exception {
+        // Before: unknown emails got a 404, so anyone could check who has an InkHeart account
+        String real = challengeJson(TEST_EMAIL);
+        String unknown = challengeJson("nobody@example.com");
 
-        mockMvc.perform(post("/api/auth/login/challenge")
+        assertEquals(objectMapper.readTree(real).properties().stream().map(java.util.Map.Entry::getKey).toList(),
+                objectMapper.readTree(unknown).properties().stream().map(java.util.Map.Entry::getKey).toList(),
+                "same fields in the same order");
+        LoginChallengeResponse realChallenge = objectMapper.readValue(real, LoginChallengeResponse.class);
+        LoginChallengeResponse unknownChallenge = objectMapper.readValue(unknown, LoginChallengeResponse.class);
+        assertEquals(realChallenge.getKdfParams(), unknownChallenge.getKdfParams());
+        assertEquals(Base64.getDecoder().decode(realChallenge.getKdfSalt()).length,
+                Base64.getDecoder().decode(unknownChallenge.getKdfSalt()).length);
+    }
+
+    @Test
+    @Order(4)
+    void testUnknownEmailGetsTheSameSaltsEveryTime() throws Exception {
+        // A salt that changed on every request would give the fake away
+        LoginChallengeResponse first = challenge("nobody@example.com");
+        LoginChallengeResponse second = challenge("nobody@example.com");
+        LoginChallengeResponse otherUnknown = challenge("someone-else@example.com");
+
+        assertEquals(first.getSalt(), second.getSalt());
+        assertEquals(first.getKdfSalt(), second.getKdfSalt());
+        assertNotEquals(first.getServerPublicKeyB(), second.getServerPublicKeyB()); // fresh B each time, like a real account
+        assertNotEquals(first.getSalt(), otherUnknown.getSalt());
+    }
+
+    @Test
+    @Order(4)
+    void testUnknownEmailFailsExactlyLikeAWrongPassword() throws Exception {
+        String unknownEmail = mockMvc.perform(post("/api/auth/login/verify")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(challengeRequest)))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.error").exists());
+                        .content(objectMapper.writeValueAsString(clientProof("nobody@example.com", TEST_AUTH_KEY, challenge("nobody@example.com")))))
+                .andExpect(status().isUnauthorized())
+                .andReturn().getResponse().getContentAsString();
+        String wrongPassword = mockMvc.perform(post("/api/auth/login/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(clientProof(TEST_EMAIL, "wrong-auth-key", challenge(TEST_EMAIL)))))
+                .andExpect(status().isUnauthorized())
+                .andReturn().getResponse().getContentAsString();
+
+        assertEquals(wrongPassword, unknownEmail);
     }
 
     @Test
@@ -201,6 +237,10 @@ class AuthControllerTest {
     }
 
     private LoginChallengeResponse challenge(String email) throws Exception {
+        return objectMapper.readValue(challengeJson(email), LoginChallengeResponse.class);
+    }
+
+    private String challengeJson(String email) throws Exception {
         LoginChallengeRequest challengeRequest = new LoginChallengeRequest();
         challengeRequest.setEmail(email);
         MvcResult result = mockMvc.perform(post("/api/auth/login/challenge")
@@ -208,7 +248,7 @@ class AuthControllerTest {
                         .content(objectMapper.writeValueAsString(challengeRequest)))
                 .andExpect(status().isOk())
                 .andReturn();
-        return objectMapper.readValue(result.getResponse().getContentAsString(), LoginChallengeResponse.class);
+        return result.getResponse().getContentAsString();
     }
 
     private static LoginVerifyRequest clientProof(String email, String srpPassword, LoginChallengeResponse challenge) throws Exception {

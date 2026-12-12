@@ -43,14 +43,14 @@ class AuthServiceTest {
 
     @Test
     void correctProofWithinTheTimeLimitLogsIn() throws Exception {
-        AuthService authService = new AuthService(userRepository, 60);
+        AuthService authService = new AuthService(userRepository, 60, "test-secret");
 
         assertNotNull(authService.verifyLogin(proofFor(authService.startLoginChallenge(EMAIL))));
     }
 
     @Test
     void correctProofAfterTheSessionExpiredIsRejected() throws Exception {
-        AuthService authService = new AuthService(userRepository, 1);
+        AuthService authService = new AuthService(userRepository, 1, "test-secret");
         LoginVerifyRequest proof = proofFor(authService.startLoginChallenge(EMAIL));
 
         Thread.sleep(1_500); // let the 1-second session expire
@@ -60,7 +60,7 @@ class AuthServiceTest {
 
     @Test
     void unknownSessionIdIsRejected() throws Exception {
-        AuthService authService = new AuthService(userRepository, 60);
+        AuthService authService = new AuthService(userRepository, 60, "test-secret");
         LoginVerifyRequest proof = proofFor(authService.startLoginChallenge(EMAIL));
         proof.setSessionId("made-up-session-id");
 
