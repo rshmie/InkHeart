@@ -22,9 +22,9 @@ public class InteractiveJournalUserSession {
     private final Scanner scanner;
 
     // jwt token expiry handling - TO DO
-    public InteractiveJournalUserSession(String jwtToken, SecretKey encryptionKey) {
+    public InteractiveJournalUserSession(String jwtToken, SecretKey accountKey) {
         this.scanner = new Scanner(System.in);
-        this.journalService = new JournalService(encryptionKey, jwtToken, HttpClient.newHttpClient(), this.scanner);
+        this.journalService = new JournalService(accountKey, jwtToken, HttpClient.newHttpClient(), this.scanner);
     }
 
     public void start() {

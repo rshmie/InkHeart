@@ -1,0 +1,47 @@
+name: build
+
+# Pull requests, plus pushes to main. (Pushes to a PR branch would otherwise run everything twice.)
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    name: Compile and package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      # If the Maven wrapper itself can't start, this step fails with a clear message
+      - name: Show Java and Maven versions
+        run: ./mvnw -B --version
+      # jwt.properties is generated during the compile phase, so no secrets are needed here
+      - name: Compile and package (tests are compiled but not run)
+        run: ./mvnw -B -ntp -e package -DskipTests
+
+  test:
+    name: Run tests
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Run unit and integration tests
+        run: ./mvnw -B -ntp -e verify
+      # When a test fails, keep the detailed reports so they can be downloaded from the run page
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: '**/target/surefire-reports/'
+          if-no-files-found: ignore

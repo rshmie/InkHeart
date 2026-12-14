@@ -39,7 +39,8 @@ public class JournalEntryController {
         JournalEntryResponse response = new JournalEntryResponse(
                 savedEntry.getId(),
                 savedEntry.getEntryUUID(),
-                new EncryptedPayload(savedEntry.getEncryptedTitle().cipherText(), request.encryptedTitle().iv()),
+                savedEntry.getWrappedEntryKey(),
+                savedEntry.getEncryptedTitle(),
                 savedEntry.getCreatedAt(),
                 savedEntry.getUpdatedAt()
         );

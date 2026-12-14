@@ -1,6 +1,7 @@
 package io.inkHeart.cli.dto;
 
 public class LoginVerifyRequest {
+    private String sessionId; // from the challenge response
     private String email;
     private String clientPublicKey; // 'A'
     private String clientProof;     // 'M1'
@@ -28,5 +29,11 @@ public class LoginVerifyRequest {
         this.clientProof = clientProof;
     }
 
+    public String getSessionId() {
+        return sessionId;
+    }
 
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
+    }
 }

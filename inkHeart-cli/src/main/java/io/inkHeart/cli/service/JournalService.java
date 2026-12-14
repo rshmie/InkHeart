@@ -1,5 +1,6 @@
 package io.inkHeart.cli.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.inkHeart.cli.crypto.CryptoUtils;
 import io.inkHeart.cli.dto.*;
@@ -13,10 +14,10 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.security.GeneralSecurityException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.stream.Collectors;
 
 import static io.inkHeart.cli.CliApplication.JOURNAL_BASE_URl;
 
@@ -28,12 +29,16 @@ public class JournalService {
     public static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("MMMM dd, yyyy 'at' hh:mm a");
     public static final DateTimeFormatter INPUT_DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     public static final DateTimeFormatter FALL_BACK_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd");
-    private final SecretKey encryptionKey;
+    /**
+     * Unwraps each entry's own key. Entry fields are encrypted with their entry key, never with this key
+     * directly, so a single page can later be shared by handing over just its entry key.
+     */
+    private final SecretKey accountKey;
     private final String jwtToken;
     private final HttpClient httpClient;
     private final Scanner scanner;
-    public JournalService(SecretKey encryptionKey, String jwtToken, HttpClient httpClient, Scanner scanner) {
-        this.encryptionKey = encryptionKey;
+    public JournalService(SecretKey accountKey, String jwtToken, HttpClient httpClient, Scanner scanner) {
+        this.accountKey = accountKey;
         this.jwtToken = jwtToken;
         this.httpClient = httpClient;
         this.scanner = scanner;
@@ -46,21 +51,21 @@ public class JournalService {
         CreateEntryPromptResult result = CLIMenu.getCreateEntryPromptResult(this.scanner);
         try {
             var entryUUID = UUID.randomUUID();
-            EncryptedPayload encryptedTitle = result.title().isBlank() ? null : encryptField(result.title(), entryUUID, TITLE);
-            EncryptedPayload encryptedContent = result.content().isBlank() ? null: encryptField(result.content(), entryUUID, CONTENT);
-            EncryptedPayload encryptedMood = result.mood().isBlank() ? null : encryptField(result.mood(), entryUUID, MOOD);
-            List<EncryptedPayload> encryptedTags = result.tags().isEmpty() ? Collections.emptyList() : result.tags().stream()
-                    .map((x) -> encryptField(x, entryUUID, TAGS))
-                    .toList();
+            // Every entry gets its own random key, stored wrapped (encrypted) by the account key
+            SecretKey entryKey = CryptoUtils.newRandomKey();
+            EncryptedPayload wrappedEntryKey = CryptoUtils.wrapKey(accountKey, entryKey, CryptoUtils.entryKeyAAD(entryUUID));
+            // Title and content are required by the prompt, so they're always present here
+            EncryptedPayload encryptedTitle = encryptField(result.title(), entryKey, entryUUID, TITLE);
+            EncryptedPayload encryptedContent = encryptField(result.content(), entryKey, entryUUID, CONTENT);
+            EncryptedPayload encryptedMood = result.mood().isBlank() ? null : encryptField(result.mood(), entryKey, entryUUID, MOOD);
+            EncryptedPayload encryptedTags = result.tags().isEmpty() ? null : encryptTags(result.tags(), entryKey, entryUUID);
+            // Blank means "visible now"; the server fills in its own current time
             LocalDateTime visibleAfter = result.visibleAfterStr().isBlank()
-                    ? LocalDateTime.now().plusSeconds(1)
-                    : LocalDateTime.parse(result.visibleAfterStr(), INPUT_DATE_TIME_FORMATTER);
-            LocalDateTime expiresAt = result.expiresAtStr().isBlank()
                     ? null
-                    : LocalDateTime.parse(result.expiresAtStr(), INPUT_DATE_TIME_FORMATTER);
+                    : LocalDateTime.parse(result.visibleAfterStr(), INPUT_DATE_TIME_FORMATTER);
 
-            CreateJournalEntryRequest request = new CreateJournalEntryRequest(entryUUID, encryptedTitle, encryptedContent, encryptedTags,
-                    encryptedMood, visibleAfter, expiresAt);
+            CreateJournalEntryRequest request = new CreateJournalEntryRequest(entryUUID, wrappedEntryKey, encryptedTitle, encryptedContent, encryptedTags,
+                    encryptedMood, visibleAfter);
             try {
                 String requestJson = JsonUtil.getObjectMapper().writeValueAsString(request);
                 HttpRequest httpJournalEntryRequest = HttpRequest.newBuilder()
@@ -71,15 +76,16 @@ public class JournalService {
                         .build();
 
                 var response = this.httpClient.send(httpJournalEntryRequest, HttpResponse.BodyHandlers.ofString());
-                JournalEntryResponse journalEntryResponse = JsonUtil.getObjectMapper().readValue(response.body(), JournalEntryResponse.class);
-                if (response.statusCode() == 201 || response.statusCode() == 200) {
-                    System.out.println();
-                    MessagePrinter.success("Entry saved!");
-                    String title =  decryptContent(journalEntryResponse.encryptedTitle(), journalEntryResponse.entryUUID(), TITLE);
-                    MessagePrinter.info("Your journal entry titled \"" + title + "\" was created on " + journalEntryResponse.createdAt().format(DATE_TIME_FORMATTER));
-                } else {
+                // Check the status first: an error body isn't a JournalEntryResponse
+                if (response.statusCode() != 201 && response.statusCode() != 200) {
                     MessagePrinter.error(" Failed to save entry: " + response.body());
+                    return;
                 }
+                JournalEntryResponse journalEntryResponse = JsonUtil.getObjectMapper().readValue(response.body(), JournalEntryResponse.class);
+                System.out.println();
+                MessagePrinter.success("Entry saved!");
+                String title = decryptContent(journalEntryResponse.encryptedTitle(), entryKey, entryUUID, TITLE);
+                MessagePrinter.info("Your journal entry titled \"" + title + "\" was created on " + journalEntryResponse.createdAt().format(DATE_TIME_FORMATTER));
             } catch (Exception e) {
                 MessagePrinter.error("Failed sending request: " + e.getMessage());
             }
@@ -108,8 +114,7 @@ public class JournalService {
             List<JournalEntryResponse> entriesWithinRange = JsonUtil.getObjectMapper().readValue(response.body(), new TypeReference<List<JournalEntryResponse>>(){});
             List<DecryptedJournalEntryResponse> decryptedJournalEntryResponse = new ArrayList<>();
             for (JournalEntryResponse journalEntry: entriesWithinRange) {
-                decryptedJournalEntryResponse.add(new DecryptedJournalEntryResponse(journalEntry.id(),
-                        decryptContent(journalEntry.encryptedTitle(), journalEntry.entryUUID(), TITLE), journalEntry.createdAt(), journalEntry.updatedAt()));
+                decryptedJournalEntryResponse.add(decryptSummary(journalEntry));
             }
             return decryptedJournalEntryResponse;
         } catch (Exception ex) {
@@ -126,8 +131,7 @@ public class JournalService {
             List<JournalEntryResponse> recentEntries = fetchRecentEntries();
             List<DecryptedJournalEntryResponse> decryptedJournalEntryResponse = new ArrayList<>();
             for (JournalEntryResponse journalEntry: recentEntries) {
-                decryptedJournalEntryResponse.add(new DecryptedJournalEntryResponse(journalEntry.id(),
-                        decryptContent(journalEntry.encryptedTitle(), journalEntry.entryUUID(), TITLE), journalEntry.createdAt(), journalEntry.updatedAt()));
+                decryptedJournalEntryResponse.add(decryptSummary(journalEntry));
             }
             return decryptedJournalEntryResponse;
         } catch (Exception ex) {
@@ -154,6 +158,14 @@ public class JournalService {
      * @param id - Journal entry ID
      */
     public DecryptedJournalGetResponse viewEntry(Long id) throws IOException, InterruptedException {
+        JournalGetResponse journalGetResponse = fetchEntry(id);
+        return journalGetResponse == null ? null : decryptEntry(journalGetResponse, unwrapEntryKey(journalGetResponse));
+    }
+
+    /**
+     * Fetches one entry, still encrypted. Prints the server's reason and returns null on failure.
+     */
+    private JournalGetResponse fetchEntry(Long id) throws IOException, InterruptedException {
         var request = HttpRequest.newBuilder()
                 .uri(URI.create(JOURNAL_BASE_URl + "/" + id))
                 .header("Authorization", "Bearer " + this.jwtToken)
@@ -175,12 +187,8 @@ public class JournalService {
         JournalGetResponse journalGetResponse = JsonUtil.getObjectMapper().readValue(response.body(), JournalGetResponse.class);
         if (journalGetResponse == null) {
            MessagePrinter.error("Unable to view journal entry!");
-           return null;
         }
-        return new DecryptedJournalGetResponse(journalGetResponse.id(), journalGetResponse.entryUUID(), decryptContent(journalGetResponse.encryptedTitle(), journalGetResponse.entryUUID(), TITLE),
-                decryptContent(journalGetResponse.encryptedContent(), journalGetResponse.entryUUID(), CONTENT), decryptContent(journalGetResponse.encryptedMood(), journalGetResponse.entryUUID(), MOOD),
-                decryptTags(journalGetResponse.encryptedTags(), journalGetResponse.entryUUID(), TAGS), journalGetResponse.createdAt(),
-                journalGetResponse.updatedAt(), journalGetResponse.visibleAfter(), journalGetResponse.expiresAt());
+        return journalGetResponse;
     }
 
     /**
@@ -208,8 +216,7 @@ public class JournalService {
             return null;
         }
         JournalEntryResponse journalDeleteResponse = JsonUtil.getObjectMapper().readValue(response.body(), JournalEntryResponse.class);
-        return new DecryptedJournalEntryResponse(journalDeleteResponse.id(), decryptContent(journalDeleteResponse.encryptedTitle(), journalDeleteResponse.entryUUID(), TITLE),
-                journalDeleteResponse.createdAt(), journalDeleteResponse.updatedAt());
+        return decryptSummary(journalDeleteResponse);
     }
 
     /**
@@ -219,31 +226,33 @@ public class JournalService {
      */
     public DecryptedJournalEntryResponse editEntry(Long id) throws IOException, InterruptedException {
         // Get a journal entry
-        DecryptedJournalGetResponse originalEntry = viewEntry(id);
+        JournalGetResponse encryptedEntry = fetchEntry(id);
+        if (encryptedEntry == null) {
+            return null; // fetchEntry already printed why (not found, or still locked)
+        }
+        // Edits reuse the entry's key (with fresh IVs), so the fields that don't change stay readable
+        SecretKey entryKey = unwrapEntryKey(encryptedEntry);
+        DecryptedJournalGetResponse originalEntry = decryptEntry(encryptedEntry, entryKey);
         CLIMenu.printJournalViewEntries(originalEntry);
 
         CreateEntryPromptResult editedEntry = CLIMenu.promptForEditingJournalEntry(id, this.scanner);
         var entryUUD = originalEntry.entryUUID();
         EncryptedPayload encryptedTitle = editedEntry.title().isBlank() ? null :
-                (!editedEntry.title().equals(originalEntry.decryptedTitle()) ? encryptField(editedEntry.title(), entryUUD, TITLE) : null);
+                (!editedEntry.title().equals(originalEntry.decryptedTitle()) ? encryptField(editedEntry.title(), entryKey, entryUUD, TITLE) : null);
 
         EncryptedPayload encryptedContent = editedEntry.content().isBlank() ? null :
-                (!editedEntry.content().equals(originalEntry.decryptedContent()) ? encryptField(editedEntry.content(), entryUUD, CONTENT) : null);
+                (!editedEntry.content().equals(originalEntry.decryptedContent()) ? encryptField(editedEntry.content(), entryKey, entryUUD, CONTENT) : null);
 
         EncryptedPayload encryptedMood = editedEntry.mood().isBlank() ? null :
-                (!editedEntry.mood().equals(originalEntry.decryptedMood()) ? encryptField(editedEntry.mood(), entryUUD, MOOD) : null);
+                (!editedEntry.mood().equals(originalEntry.decryptedMood()) ? encryptField(editedEntry.mood(), entryKey, entryUUD, MOOD) : null);
 
-        List<EncryptedPayload> encryptedTags = editedEntry.tags().isEmpty() ? null :
-                (!editedEntry.tags().equals(originalEntry.decryptedTags()) ? editedEntry.tags().stream().map(x -> encryptField(x, entryUUD, TAGS)).toList() : null);
+        EncryptedPayload encryptedTags = editedEntry.tags().isEmpty() ? null :
+                (!editedEntry.tags().equals(originalEntry.decryptedTags()) ? encryptTags(editedEntry.tags(), entryKey, entryUUD) : null);
 
         LocalDateTime visibleAfter = editedEntry.visibleAfterStr().isBlank() ? null :
                 LocalDateTime.parse(editedEntry.visibleAfterStr(), INPUT_DATE_TIME_FORMATTER);
-
-        LocalDateTime expiresAt = editedEntry.expiresAtStr().isBlank() ? null :
-                LocalDateTime.parse(editedEntry.expiresAtStr(), INPUT_DATE_TIME_FORMATTER);
-
         UpdateJournalEntryRequest request = new UpdateJournalEntryRequest(entryUUD, encryptedTitle, encryptedContent,
-                encryptedMood, encryptedTags, visibleAfter, expiresAt);
+                encryptedMood, encryptedTags, visibleAfter);
         var editRequestJson = JsonUtil.getObjectMapper().writeValueAsString(request);
 
         // Send the PATCH request to server
@@ -266,8 +275,7 @@ public class JournalService {
             return null;
         }
         JournalEntryResponse journalEditResponse = JsonUtil.getObjectMapper().readValue(response.body(), JournalEntryResponse.class);
-        return new DecryptedJournalEntryResponse(journalEditResponse.id(), decryptContent(journalEditResponse.encryptedTitle(), journalEditResponse.entryUUID(), TITLE),
-                journalEditResponse.createdAt(), journalEditResponse.updatedAt());
+        return decryptSummary(journalEditResponse);
     }
 
     /**
@@ -328,19 +336,51 @@ public class JournalService {
         List<JournalGetResponse> responseList = JsonUtil.getObjectMapper().readValue(response.body(), new TypeReference<List<JournalGetResponse>>(){});
         List<DecryptedJournalGetResponse> decryptedJournalGetResponseList = new ArrayList<>();
         for (JournalGetResponse journalGetResponse: responseList) {
-            decryptedJournalGetResponseList.add(new DecryptedJournalGetResponse(journalGetResponse.id(), journalGetResponse.entryUUID(), decryptContent(journalGetResponse.encryptedTitle(), journalGetResponse.entryUUID(), TITLE),
-                    decryptContent(journalGetResponse.encryptedContent(), journalGetResponse.entryUUID(), CONTENT), decryptContent(journalGetResponse.encryptedMood(), journalGetResponse.entryUUID(), MOOD),
-                    decryptTags(journalGetResponse.encryptedTags(), journalGetResponse.entryUUID(), TAGS), journalGetResponse.createdAt(),
-                    journalGetResponse.updatedAt(), journalGetResponse.visibleAfter(), journalGetResponse.expiresAt()));
+            decryptedJournalGetResponseList.add(decryptEntry(journalGetResponse, unwrapEntryKey(journalGetResponse)));
         }
 
         return decryptedJournalGetResponseList;
     }
 
-    private EncryptedPayload encryptField(String input, UUID entryUuid, String fieldName) {
+    /**
+     * Unwraps an entry's key with the account key. Fails if the wrapped key was moved from another
+     * entry, because its AAD names the entry it belongs to.
+     */
+    SecretKey unwrapEntryKey(EncryptedPayload wrappedEntryKey, UUID entryUUID) {
+        if (wrappedEntryKey == null) {
+            throw new IllegalStateException("Entry " + entryUUID + " has no key");
+        }
+        try {
+            return CryptoUtils.unwrapKey(accountKey, wrappedEntryKey, CryptoUtils.entryKeyAAD(entryUUID));
+        } catch (GeneralSecurityException e) {
+            throw new RuntimeException("Could not unlock this entry's key: " + e.getMessage());
+        }
+    }
+
+    private SecretKey unwrapEntryKey(JournalGetResponse entry) {
+        return unwrapEntryKey(entry.wrappedEntryKey(), entry.entryUUID());
+    }
+
+    private DecryptedJournalEntryResponse decryptSummary(JournalEntryResponse entry) {
+        SecretKey entryKey = unwrapEntryKey(entry.wrappedEntryKey(), entry.entryUUID());
+        return new DecryptedJournalEntryResponse(entry.id(), decryptContent(entry.encryptedTitle(), entryKey, entry.entryUUID(), TITLE),
+                entry.createdAt(), entry.updatedAt());
+    }
+
+    private DecryptedJournalGetResponse decryptEntry(JournalGetResponse entry, SecretKey entryKey) {
+        UUID uuid = entry.entryUUID();
+        return new DecryptedJournalGetResponse(entry.id(), uuid,
+                decryptContent(entry.encryptedTitle(), entryKey, uuid, TITLE),
+                decryptContent(entry.encryptedContent(), entryKey, uuid, CONTENT),
+                decryptContent(entry.encryptedMood(), entryKey, uuid, MOOD),
+                decryptTags(entry.encryptedTags(), entryKey, uuid),
+                entry.createdAt(), entry.updatedAt(), entry.visibleAfter());
+    }
+
+    EncryptedPayload encryptField(String input, SecretKey entryKey, UUID entryUuid, String fieldName) {
         try {
             byte[] iv = CryptoUtils.generateIV();
-            var result = CryptoUtils.encrypt(input, encryptionKey, iv, CryptoUtils.populateAAD(entryUuid, fieldName));
+            var result = CryptoUtils.encrypt(input, entryKey, iv, CryptoUtils.populateAAD(entryUuid, fieldName));
             return new EncryptedPayload(
                     result.getCipherTextInBase64(),
                     result.getIvInBase64()
@@ -351,24 +391,41 @@ public class JournalService {
         }
     }
 
-    String decryptContent(EncryptedPayload encryptedPayload, UUID entryUUID, String fieldName) {
+    String decryptContent(EncryptedPayload encryptedPayload, SecretKey entryKey, UUID entryUUID, String fieldName) {
         if (checkNull(encryptedPayload) == null) {
             return null;
         }
         try {
             return CryptoUtils.decrypt(CryptoUtils.base64EncodedToBytes(encryptedPayload.cipherText()),
-                    this.encryptionKey,
+                    entryKey,
                     CryptoUtils.base64EncodedToBytes(encryptedPayload.iv()), CryptoUtils.populateAAD(entryUUID, fieldName));
         } catch (Exception e) {
             throw new RuntimeException("Content decryption failed: " + e.getMessage());
         }
     }
 
-    private List<String> decryptTags(List<EncryptedPayload> tags, UUID entryUUID, String fieldName) {
-        if (tags.isEmpty()) {
+    /**
+     * All tags are encrypted together as one JSON array. The server can't see how many tags an
+     * entry has, and can't reorder or drop single tags without decryption failing.
+     */
+    EncryptedPayload encryptTags(List<String> tags, SecretKey entryKey, UUID entryUUID) {
+        try {
+            return encryptField(JsonUtil.getObjectMapper().writeValueAsString(tags), entryKey, entryUUID, TAGS);
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException("Could not serialise tags: " + e.getMessage());
+        }
+    }
+
+    List<String> decryptTags(EncryptedPayload encryptedTags, SecretKey entryKey, UUID entryUUID) {
+        if (encryptedTags == null) {
             return Collections.emptyList();
         }
-        return tags.stream().map(x -> decryptContent(x, entryUUID, fieldName)).collect(Collectors.toList());
+        String tagsJson = decryptContent(encryptedTags, entryKey, entryUUID, TAGS);
+        try {
+            return JsonUtil.getObjectMapper().readValue(tagsJson, new TypeReference<List<String>>() {});
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException("Decrypted tags are not valid JSON: " + e.getMessage());
+        }
     }
 
     private EncryptedPayload checkNull(EncryptedPayload encryptedPayload) {

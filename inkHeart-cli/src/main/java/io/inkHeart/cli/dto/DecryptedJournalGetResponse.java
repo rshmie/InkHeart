@@ -19,8 +19,7 @@ public record DecryptedJournalGetResponse (
     List<String> decryptedTags,
     LocalDateTime createdAt,
     LocalDateTime updatedAt,
-    @FutureOrPresent LocalDateTime visibleAfter,
-    LocalDateTime expiresAt
+    @FutureOrPresent LocalDateTime visibleAfter
 ) {
 
 }

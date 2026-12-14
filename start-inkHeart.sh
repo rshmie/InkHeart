@@ -23,7 +23,7 @@ if ! $ONLY_CLI; then
 
   echo "### Starting Spring Boot backend."
   nohup java -jar inkHeart-backend/target/inkHeart-backend-*.jar \
-    --spring.config.location=inkHeart-backend/jwt.properties \
+    --spring.config.additional-location=file:inkHeart-backend/jwt.properties \
     > backend.log 2>&1 < /dev/null &
 
   BACKEND_PID=$!

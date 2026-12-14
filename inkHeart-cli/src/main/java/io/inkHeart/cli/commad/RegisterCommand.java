@@ -37,15 +37,26 @@ public class RegisterCommand implements Callable<Integer> {
 
         MessagePrinter.prompt("Confirm password:");
         char[] confirmPasswordChars = readPasswordSafe(scanner);
-        if (!Arrays.equals(passwordChars, confirmPasswordChars)) {
-            MessagePrinter.error("Passwords do not match. Please try again.");
-            return 1;
+        try {
+            if (!Arrays.equals(passwordChars, confirmPasswordChars)) {
+                MessagePrinter.error("Passwords do not match. Please try again.");
+                return 1;
+            }
+            return register(passwordChars);
+        } finally {
+            // Wipe both copies: a char[] can be cleared, unlike a String
+            Arrays.fill(passwordChars, '\0');
+            if (confirmPasswordChars != null) {
+                Arrays.fill(confirmPasswordChars, '\0');
+            }
         }
+    }
 
+    private Integer register(char[] passwordChars) {
         MessagePrinter.info("Registering account for " + email + "...");
 
         try {
-            var response = new RegisterService(HttpClient.newHttpClient()).handleSignUp(email, new String(passwordChars));
+            var response = new RegisterService(HttpClient.newHttpClient()).handleSignUp(email, passwordChars);
             if (response.statusCode() == 201) {
                 MessagePrinter.success("Account created successfully! You can now log in.");
             } else {

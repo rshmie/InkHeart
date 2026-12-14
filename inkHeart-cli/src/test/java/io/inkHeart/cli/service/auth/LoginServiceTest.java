@@ -1,76 +1,106 @@
 package io.inkHeart.cli.service.auth;
 
-import io.inkHeart.cli.dto.FinalLoginResponse;
-import io.inkHeart.cli.dto.LoginChallengeResponse;
+import io.inkHeart.cli.crypto.CryptoUtils;
+import io.inkHeart.cli.crypto.KeyDerivation;
+import io.inkHeart.cli.dto.KdfParams;
+import io.inkHeart.cli.dto.LoginVerifyRequest;
+import io.inkHeart.cli.dto.RegisterSrpRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
-import java.math.BigInteger;
-import java.util.Base64;
+import javax.crypto.SecretKey;
+import java.net.http.HttpClient;
 
+import static io.inkHeart.cli.service.auth.FakeAuthServer.decode;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.*;
 
+/**
+ * Logs in against {@link FakeAuthServer}, which plays the backend's side of SRP with a real registration.
+ * Only the HTTP calls are replaced.
+ */
 class LoginServiceTest {
+    private static final String EMAIL = "test@example.com";
+    private static final char[] PASSWORD = "testPassword".toCharArray();
+
+    private RegisterSrpRequest registration;
+    private FakeAuthServer server;
     private LoginService loginService;
 
     @BeforeEach
-    public void setup() {
-        loginService = Mockito.spy(new LoginService(mock(java.net.http.HttpClient.class)));
+    public void setup() throws Exception {
+        registration = new RegisterService(mock(HttpClient.class)).prepareRegistration(EMAIL, PASSWORD);
+        server = new FakeAuthServer(registration);
+
+        loginService = Mockito.spy(new LoginService(mock(HttpClient.class)));
+        doAnswer(invocation -> server.challenge()).when(loginService).getLoginChallengeResponse(EMAIL);
+        doAnswer(invocation -> server.verify(invocation.getArgument(0))).when(loginService).sendLoginVerify(any(LoginVerifyRequest.class));
     }
 
     @Test
-    public void testHandleLoginSuccess() throws Exception {
-        String email = "test@example.com";
-        String password = "testPassword";
+    public void testCorrectPasswordLogsInAndUnlocksTheAccountKey() throws Exception {
+        LoginResult result = loginService.handleLogin(EMAIL, PASSWORD);
 
-        // Prepare fake salt and server public key
-        byte[] fakeSalt = new byte[16];
-        new java.security.SecureRandom().nextBytes(fakeSalt);
-        BigInteger serverB = new BigInteger("1234567890");
+        assertTrue(result.succeeded(), result.message());
+        assertEquals("fake-jwt", result.jwtToken());
+        // The unlocked key is the one created at registration
+        SecretKey expected = CryptoUtils.unwrapKey(
+                KeyDerivation.derivePasswordKeys(PASSWORD, decode(registration.getKdfSalt()), registration.getKdfParams()).keyEncryptionKey(),
+                registration.getWrappedAccountKey(), CryptoUtils.accountKeyAAD());
+        assertArrayEquals(expected.getEncoded(), result.accountKey().getEncoded());
+    }
 
-        // Prepare mock LoginChallengeResponse
-        LoginChallengeResponse challengeResponse = new LoginChallengeResponse();
-        challengeResponse.setSalt(Base64.getEncoder().encodeToString(fakeSalt));
-        challengeResponse.setServerPublicKeyB(Base64.getEncoder().encodeToString(serverB.toByteArray()));
+    @Test
+    public void testWrongPasswordFails() throws Exception {
+        LoginResult result = loginService.handleLogin(EMAIL, "wrongPassword".toCharArray());
 
-        FinalLoginResponse expectedFinalResponse = new FinalLoginResponse("M2Proof", "jwtToken", "Login success");
+        assertFalse(result.succeeded());
+        assertNull(result.accountKey());
+        assertEquals("Login failed. Please check your password.", result.message());
+    }
 
-        // Mock internal method calls
-        doReturn(challengeResponse).when(loginService).getLoginChallengeResponse(email);
-        doReturn(expectedFinalResponse).when(loginService)
-                .getLoginVerifyResponse(eq(email), eq(password), any(), any());
+    @Test
+    public void testServerThatCannotProveItHoldsTheVerifierIsRejected() throws Exception {
+        // An impostor says "login OK" and hands back a token, but its M2 proof is wrong
+        server.actAsImpostor();
 
-        FinalLoginResponse actualResponse = loginService.handleLogin(email, password);
-        assertEquals("jwtToken", actualResponse.jwtToken());
-        assertEquals("M2Proof", actualResponse.serverProofM2());
-        assertEquals("Login success", actualResponse.message());
+        LoginResult result = loginService.handleLogin(EMAIL, PASSWORD);
+
+        assertFalse(result.succeeded());
+        assertNull(result.jwtToken(), "the impostor's token must not be used");
+        assertNull(result.accountKey());
+        assertEquals("Login failed: the server could not prove it is the real InkHeart server.", result.message());
     }
 
     @Test
     public void testHandleLoginWithInvalidEmail() throws Exception {
         doReturn(null).when(loginService).getLoginChallengeResponse(any());
-        FinalLoginResponse response = loginService.handleLogin("bad@example.com", "irrelevant");
-        assertEquals("Login failed: Invalid email or server error.", response.message());
+
+        LoginResult result = loginService.handleLogin("bad@example.com", "irrelevant".toCharArray());
+
+        assertFalse(result.succeeded());
+        assertEquals("Login failed: Invalid email or server error.", result.message());
     }
 
     @Test
-    public void testHandleLoginVerifyFailure() throws Exception {
-        LoginChallengeResponse response = new LoginChallengeResponse();
-        byte[] salt = new byte[16];
-        new java.security.SecureRandom().nextBytes(salt);
-        response.setSalt(Base64.getEncoder().encodeToString(salt));
-        response.setServerPublicKeyB(Base64.getEncoder().encodeToString(new BigInteger("12345").toByteArray()));
+    public void testRefusesWeakKeyDerivationSettingsFromTheServer() throws Exception {
+        // A malicious server tries to make the client derive its keys cheaply
+        server.sendKdfParams(new KdfParams(1, 1024, 1, 1));
 
-        doReturn(response).when(loginService).getLoginChallengeResponse(any());
-        doReturn(null).when(loginService).getLoginVerifyResponse(any(), any(), any(), any());
+        LoginResult result = loginService.handleLogin(EMAIL, PASSWORD);
 
-        FinalLoginResponse loginFail = loginService.handleLogin("email", "pw");
-        assertEquals("Login failed!", loginFail.message());
+        assertFalse(result.succeeded());
+        assertEquals("Login failed: the server sent unsafe key-derivation settings.", result.message());
+        verify(loginService, never()).sendLoginVerify(any());
     }
 
+    @Test
+    public void testPasswordIsNotModifiedByLogin() throws Exception {
+        // LoginCommand wipes the password after login; the service itself must not depend on that order
+        char[] password = PASSWORD.clone();
+        loginService.handleLogin(EMAIL, password);
+        assertArrayEquals(PASSWORD, password);
+    }
 }
