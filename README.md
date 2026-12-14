@@ -213,3 +213,7 @@ The full plan, with the reasoning behind each item, is in [ROADMAP.md](docs/ROAD
 - **v0.7 Zero-trust extras:** malicious-server tests, rollback detection, length padding and a cryptographic time capsule.
 
 InkHeart is a journal, not a counsellor, therapist or doctor. It doesn't diagnose or treat anything.
+
+## License
+
+InkHeart is released under the [MIT License](LICENSE).
