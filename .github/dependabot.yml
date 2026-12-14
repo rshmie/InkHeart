@@ -1,0 +1,36 @@
+# Dependabot: keep dependencies up to date with as little noise as possible.
+#
+# Security fixes are not configured here. With "Dependabot security updates" turned on in
+# Settings → Code security, Dependabot opens a PR as soon as a vulnerability is published for one
+# of our dependencies. That PR names the advisory (CVE/GHSA), its severity, and the version that fixes it.
+#
+# This file only controls routine version updates: once a month, with minor and patch bumps grouped
+# into a single PR per ecosystem. Major upgrades still arrive as their own PRs, because they deserve
+# a deliberate look.
+version: 2
+updates:
+  # pom.xml files (the root and both modules). Most library versions come from the Spring Boot BOM,
+  # so one Spring Boot bump updates many of them at once.
+  - package-ecosystem: maven
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore
+      include: scope # gives "chore(deps): bump ..."
+    groups:
+      maven-minor-and-patch:
+        update-types: [minor, patch]
+
+  # Actions used in .github/workflows (an outdated setup-java@v4 is what broke CI before)
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      github-actions:
+        patterns: ["*"]
