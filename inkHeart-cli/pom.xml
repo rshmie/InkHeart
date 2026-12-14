@@ -28,10 +28,27 @@
             <groupId>org.apache.httpcomponents.client5</groupId>
             <artifactId>httpclient5</artifactId>
         </dependency>
+        <!--
+            Jackson: databind, core and annotations must be the same release line.
+            The Spring Boot BOM (root pom) pins jackson-core/-annotations to its own version, which
+            would silently win over databind's transitive requirements and cause NoClassDefFoundError
+            (e.g. JsonSerializeAs). So all four are declared explicitly here; bump them together.
+            Note: jackson-annotations publishes as "2.23" (no patch number) for 2.20+.
+        -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
             <version>2.23.0</version>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-core</artifactId>
+            <version>2.23.0</version>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-annotations</artifactId>
+            <version>2.23</version>
         </dependency>
         <dependency>
             <groupId>com.fasterxml.jackson.datatype</groupId>
